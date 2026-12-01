@@ -1974,7 +1974,8 @@ The snapshot exposes:
 
 ### 🔐 Proxy Support
 
-The library supports HTTP, HTTPS, and SOCKS5 proxies for both `yt-dlp` and `reqwest` downloads.
+The library supports HTTP, HTTPS, and SOCKS5 proxies (`yt-dlp --proxy` supports SOCKS5 natively; in-process `reqwest`
+SOCKS5 routing requires enabling `reqwest`'s `socks` feature).
 The proxy URL scheme (`http://`, `https://`, `socks5://`) determines the proxy transport protocol, while `ProxyType`
 describes the server kind. By default, all proxy types route **both `http://` and `https://`** requests through the
 proxy (`ProxyScope::All`). You can optionally narrow in-process `reqwest` routing to a single scheme with

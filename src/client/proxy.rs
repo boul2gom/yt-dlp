@@ -40,11 +40,24 @@ fn strip_userinfo(rest: &str) -> &str {
         .map_or(rest, |at| &rest[at + USERINFO_DELIMITER.len_utf8()..])
 }
 
-/// Finds the byte offset of the scheme separator when it precedes any authority delimiter.
+/// Returns `true` when `scheme` conforms to RFC 3986 (`ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`).
+fn is_valid_scheme(scheme: &str) -> bool {
+    let Some((&first, rest)) = scheme.as_bytes().split_first() else {
+        return false;
+    };
+    let valid_first = first.is_ascii_alphabetic();
+    let valid_rest = rest
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
+    valid_first && valid_rest
+}
+
+/// Finds the byte offset of the scheme separator when it precedes any authority delimiter
+/// and is preceded by a syntactically valid RFC 3986 scheme.
 fn scheme_separator_index(url: &str) -> Option<usize> {
     let idx = url.find(SCHEME_SEPARATOR)?;
     let authority_end = url.find(AUTHORITY_DELIMITERS).unwrap_or(url.len());
-    (idx < authority_end).then_some(idx)
+    (idx < authority_end && is_valid_scheme(&url[..idx])).then_some(idx)
 }
 
 /// Redacts any embedded password in a proxy URL (`scheme://user:pass@host` or `user:pass@host`).

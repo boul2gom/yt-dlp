@@ -437,3 +437,16 @@ fn create_http_client_rejects_invalid_proxy_url() {
         Err(Error::Http { context, .. }) if context == EXPECTED_INVALID_PROXY_CONTEXT
     );
 }
+
+#[test]
+fn create_http_client_redacts_embedded_password_in_invalid_proxy_error() {
+    let invalid_proxy = ProxyConfig::new(ProxyType::Http, "http://alice:embedded-secret@[::1");
+    let result = create_http_client(Some(&invalid_proxy));
+    assert_matches!(
+        result,
+        Err(Error::Http { url, context, .. })
+            if context == EXPECTED_INVALID_PROXY_CONTEXT
+                && url.contains("[REDACTED]")
+                && !url.contains("embedded-secret")
+    );
+}

@@ -165,6 +165,24 @@ fn proxy_config_build_url_no_scheme() {
 }
 
 #[test]
+fn proxy_config_build_url_ipv6_and_edge_cases() {
+    let ipv6 = ProxyConfig::new(ProxyType::Http, "http://[::1]:8080").with_auth("alice", "pw");
+    assert_eq!(ipv6.build_url(), "http://alice:pw@[::1]:8080");
+
+    let ipv6_replace = ProxyConfig::new(ProxyType::Http, "http://old:oldpw@[::1]:8080").with_auth("new", "newpw");
+    assert_eq!(ipv6_replace.build_url(), "http://new:newpw@[::1]:8080");
+
+    let schemeless_replace = ProxyConfig::new(ProxyType::Http, "old:oldpw@proxy:8080").with_auth("new", "newpw");
+    assert_eq!(schemeless_replace.build_url(), "new:newpw@proxy:8080");
+
+    let query_at = ProxyConfig::new(ProxyType::Http, "http://proxy:8080?x=a:b@c").with_auth("u", "p");
+    assert_eq!(query_at.build_url(), "http://u:p@proxy:8080?x=a:b@c");
+
+    let path_scheme = ProxyConfig::new(ProxyType::Http, "proxy:8080/http://foo:bar@baz").with_auth("u", "p");
+    assert_eq!(path_scheme.build_url(), "u:p@proxy:8080/http://foo:bar@baz");
+}
+
+#[test]
 fn proxy_config_ytdlp_arg_no_auth() {
     let config = ProxyConfig::new(ProxyType::Http, "http://proxy:8080");
     assert_eq!(config.to_ytdlp_arg(), "http://proxy:8080");
@@ -398,4 +416,49 @@ fn proxy_config_display_and_debug_redact_embedded_url_password() {
     assert!(debug.contains("alice"));
     assert!(debug.contains("[REDACTED]"));
     assert!(!debug.contains("embedded-secret"));
+}
+
+#[test]
+fn proxy_config_display_redacts_embedded_password_edge_cases() {
+    let ipv6 = ProxyConfig::new(ProxyType::Http, "http://user:pass@[::1]:8080");
+    assert_eq!(
+        format!("{ipv6}"),
+        "ProxyConfig(type=Http, scope=All, url=http://user:[REDACTED]@[::1]:8080, auth=false)"
+    );
+
+    let user_only = ProxyConfig::new(ProxyType::Http, "http://user@proxy:8080");
+    assert_eq!(
+        format!("{user_only}"),
+        "ProxyConfig(type=Http, scope=All, url=http://user@proxy:8080, auth=false)"
+    );
+
+    let empty_pw = ProxyConfig::new(ProxyType::Http, "http://user:@proxy:8080");
+    assert_eq!(
+        format!("{empty_pw}"),
+        "ProxyConfig(type=Http, scope=All, url=http://user:[REDACTED]@proxy:8080, auth=false)"
+    );
+
+    let special_pw = ProxyConfig::new(ProxyType::Http, "http://user:p:a@ss@proxy:8080");
+    assert_eq!(
+        format!("{special_pw}"),
+        "ProxyConfig(type=Http, scope=All, url=http://user:[REDACTED]@proxy:8080, auth=false)"
+    );
+
+    let schemeless = ProxyConfig::new(ProxyType::Http, "user:secret@proxy:8080");
+    assert_eq!(
+        format!("{schemeless}"),
+        "ProxyConfig(type=Http, scope=All, url=user:[REDACTED]@proxy:8080, auth=false)"
+    );
+
+    let malformed_prefix = ProxyConfig::new(ProxyType::Http, "user:secret@http://proxy:8080");
+    assert_eq!(
+        format!("{malformed_prefix}"),
+        "ProxyConfig(type=Http, scope=All, url=user:[REDACTED]@http://proxy:8080, auth=false)"
+    );
+
+    let query_token = ProxyConfig::new(ProxyType::Http, "http://proxy:8080?x=a:b@c");
+    assert_eq!(
+        format!("{query_token}"),
+        "ProxyConfig(type=Http, scope=All, url=http://proxy:8080?x=a:b@c, auth=false)"
+    );
 }
