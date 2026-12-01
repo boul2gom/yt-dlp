@@ -11,6 +11,7 @@ use reqwest::Client;
 use reqwest::header::HeaderMap;
 
 use crate::client::proxy::ProxyConfig;
+use crate::error::{Error, Result};
 
 // HTTP connection pool configuration
 const HTTP_POOL_IDLE_TIMEOUT_SECS: u64 = 90;
@@ -56,8 +57,8 @@ impl fmt::Display for HttpClientConfig<'_> {
 ///
 /// # Errors
 ///
-/// Returns an error if the HTTP client cannot be built
-pub fn build_http_client(config: HttpClientConfig) -> crate::error::Result<Arc<Client>> {
+/// Returns an error if the proxy configuration is invalid or the HTTP client cannot be built.
+pub fn build_http_client(config: HttpClientConfig) -> Result<Arc<Client>> {
     let timeout = config.timeout.unwrap_or(Duration::from_secs(REQUEST_TIMEOUT_SECS));
 
     tracing::debug!(
@@ -87,15 +88,15 @@ pub fn build_http_client(config: HttpClientConfig) -> crate::error::Result<Arc<C
     }
 
     if let Some(proxy_config) = config.proxy {
-        match proxy_config.to_reqwest_proxy() {
-            Ok(proxy) => {
-                tracing::debug!("⚙️ Adding proxy configuration to HTTP client");
-                builder = builder.proxy(proxy);
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "Proxy configuration failed — client will connect directly without proxy");
-            }
-        }
+        let proxy = proxy_config
+            .to_reqwest_proxy()
+            .map_err(|e| Error::http(proxy_config.redacted_url(), "Invalid proxy configuration", e))?;
+        tracing::debug!(
+            proxy_type = ?proxy_config.proxy_type(),
+            proxy_scope = ?proxy_config.scope(),
+            "⚙️ Adding proxy configuration to HTTP client"
+        );
+        builder = builder.proxy(proxy);
     }
 
     let client = builder.build()?;
@@ -117,8 +118,8 @@ pub fn build_http_client(config: HttpClientConfig) -> crate::error::Result<Arc<C
 ///
 /// # Errors
 ///
-/// Returns an error if the HTTP client cannot be built
-pub fn create_http_client(proxy: Option<&ProxyConfig>) -> crate::error::Result<Arc<Client>> {
+/// Returns an error if the proxy configuration is invalid or the HTTP client cannot be built.
+pub fn create_http_client(proxy: Option<&ProxyConfig>) -> Result<Arc<Client>> {
     build_http_client(HttpClientConfig {
         proxy,
         ..Default::default()

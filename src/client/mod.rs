@@ -13,7 +13,7 @@ pub mod streams;
 pub use builder::DownloaderBuilder;
 pub use deps::{Libraries, LibraryInstaller};
 pub use download_builder::{DownloadBuilder, DownloadMode, is_audio_extension};
-pub use proxy::{ProxyConfig, ProxyType};
+pub use proxy::{ProxyConfig, ProxyScope, ProxyType};
 
 /// Default timeout for network operations (300 seconds)
 pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);

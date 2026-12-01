@@ -1974,12 +1974,19 @@ The snapshot exposes:
 
 ### 🔐 Proxy Support
 
-The library supports HTTP, HTTPS, and SOCKS5 proxies for both `yt-dlp` and `reqwest` downloads:
+The library supports HTTP, HTTPS, and SOCKS5 proxies (`yt-dlp --proxy` supports SOCKS5 natively; in-process `reqwest`
+SOCKS5 routing requires enabling `reqwest`'s `socks` feature).
+The proxy URL scheme (`http://`, `https://`, `socks5://`) determines the proxy transport protocol, while `ProxyType`
+describes the server kind. By default, all proxy types route **both `http://` and `https://`** requests through the
+proxy (`ProxyScope::All`). You can optionally narrow in-process `reqwest` routing to a single scheme with
+`.with_scope(ProxyScope::HttpOnly)` or `.with_scope(ProxyScope::HttpsOnly)`, and exclude domains from `reqwest`
+proxying with `.with_no_proxy(...)` (note that `yt-dlp --proxy` always routes all HTTP and HTTPS traffic through the
+proxy URL and honors the `NO_PROXY` environment variable for bypass rules):
 
-- 🔐 Configuring a proxy with authentication:
+- 🔐 Configuring a proxy with authentication, bypass list, and optional scope:
 ```rust,no_run
 use yt_dlp::Downloader;
-use yt_dlp::client::proxy::{ProxyConfig, ProxyType};
+use yt_dlp::client::proxy::{ProxyConfig, ProxyScope, ProxyType};
 use yt_dlp::client::deps::Libraries;
 use std::path::PathBuf;
 
@@ -1993,10 +2000,14 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
         libraries_dir.join("ffmpeg")
     );
 
-    // Configure proxy with authentication
+    // Default scope (`ProxyScope::All`) routes both http:// and https:// requests through the proxy
     let proxy = ProxyConfig::new(ProxyType::Http, "http://proxy.example.com:8080")
         .with_auth("username", "password")
         .with_no_proxy(vec!["localhost".to_string(), "127.0.0.1".to_string()]);
+
+    // Optionally restrict reqwest to proxy only https:// requests (`http://` goes direct)
+    let _https_only = ProxyConfig::new(ProxyType::Https, "https://proxy.example.com:8443")
+        .with_scope(ProxyScope::HttpsOnly);
 
     // Build Downloader with proxy
     let downloader = Downloader::builder(libraries, output_dir)
@@ -2014,11 +2025,11 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Supported proxy types:
-- **HTTP/HTTPS**: Standard HTTP proxies
-- **SOCKS5**: SOCKS5 proxies for more flexibility
-- **Authentication**: Username/password authentication
-- **No-proxy list**: Exclude specific domains from proxying
+Supported proxy options:
+- **Proxy protocols (`ProxyType`)**: `Http`, `Https`, and `Socks5` — the proxy URL scheme determines the proxy transport protocol; all types route both `http://` and `https://` requests by default (`ProxyScope::All`)
+- **Scheme scope (`ProxyScope`)**: `All` (default), `HttpOnly`, or `HttpsOnly` to restrict in-process `reqwest` routing to a single scheme (`yt-dlp --proxy` always routes all traffic)
+- **Authentication**: Username/password authentication via `.with_auth(...)`
+- **No-proxy list**: Exclude specific domains from in-process `reqwest` proxying via `.with_no_proxy(...)` (`yt-dlp` uses the `NO_PROXY` environment variable)
 
 ### 🔑 Authentication & Cookies
 
