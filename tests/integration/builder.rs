@@ -1,10 +1,12 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use assert_matches::assert_matches;
 use yt_dlp::DownloaderBuilder;
 use yt_dlp::client::deps::Libraries;
 use yt_dlp::client::proxy::{ProxyConfig, ProxyType};
 use yt_dlp::download::SpeedProfile;
+use yt_dlp::error::Error;
 use yt_dlp::extractor::ExtractorBase;
 
 fn fake_libraries() -> Libraries {
@@ -214,8 +216,7 @@ async fn build_with_max_concurrent_downloads() {
 #[tokio::test]
 async fn build_with_proxy() {
     let dir = tempfile::tempdir().expect("tempdir failed");
-    let proxy =
-        yt_dlp::client::proxy::ProxyConfig::new(yt_dlp::client::proxy::ProxyType::Http, "http://127.0.0.1:8080");
+    let proxy = ProxyConfig::new(ProxyType::Http, "http://127.0.0.1:8080");
 
     let downloader = DownloaderBuilder::new(fake_libraries(), dir.path())
         .with_proxy(proxy)
@@ -227,6 +228,25 @@ async fn build_with_proxy() {
     assert!(
         downloader.args().iter().any(|a| a == "--proxy"),
         "args should contain --proxy"
+    );
+}
+
+#[tokio::test]
+async fn build_with_invalid_proxy_returns_error() {
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    let invalid_proxy = ProxyConfig::new(ProxyType::Http, "http://alice:secret@[::1");
+
+    let result = DownloaderBuilder::new(fake_libraries(), dir.path())
+        .with_proxy(invalid_proxy)
+        .build()
+        .await;
+
+    assert_matches!(
+        result,
+        Err(Error::Http { url, context, .. })
+            if context == "Invalid proxy configuration"
+                && url.contains("[REDACTED]")
+                && !url.contains("secret")
     );
 }
 

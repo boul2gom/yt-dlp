@@ -78,7 +78,7 @@ Using an external program is not ideal, but it is the most reliable and maintain
 Add the following to your `Cargo.toml` file:
 ```toml
 [dependencies]
-yt-dlp = "2.10.0"
+yt-dlp = "2.10.1"
 ```
 
 A new release is automatically published every two weeks, to keep up to date with dependencies and features.
@@ -125,37 +125,37 @@ tiered L1 + L2 setup.
 **Default (in-memory Moka)** — no persistence, TTL-based eviction, useful for short-lived processes:
 ```toml
 [dependencies]
-yt-dlp = { version = "2.10.0", features = ["cache-memory"] }
+yt-dlp = { version = "2.10.1", features = ["cache-memory"] }
 ```
 
 **JSON** — persistent, file-system backed, no extra dependencies:
 ```toml
 [dependencies]
-yt-dlp = { version = "2.10.0", features = ["cache-json"] }
+yt-dlp = { version = "2.10.1", features = ["cache-json"] }
 ```
 
 **Redb** — embedded, single-file, ACID-compliant, great for desktop/server apps:
 ```toml
 [dependencies]
-yt-dlp = { version = "2.10.0", features = ["cache-redb"] }
+yt-dlp = { version = "2.10.1", features = ["cache-redb"] }
 ```
 
 **Redis** — distributed, ideal for multi-node or cloud deployments:
 ```toml
 [dependencies]
-yt-dlp = { version = "2.10.0", features = ["cache-redis"] }
+yt-dlp = { version = "2.10.1", features = ["cache-redis"] }
 ```
 
 **Tiered (Moka L1 + persistent L2)** — best of both worlds:
 ```toml
 [dependencies]
-yt-dlp = { version = "2.10.0", features = ["cache-memory", "cache-redb"] }
+yt-dlp = { version = "2.10.1", features = ["cache-memory", "cache-redb"] }
 ```
 
 **Multiple backends compiled in** — select one at runtime via `CacheConfig::persistent_backend`:
 ```toml
 [dependencies]
-yt-dlp = { version = "2.10.0", features = ["cache-memory", "cache-json", "cache-redb"] }
+yt-dlp = { version = "2.10.1", features = ["cache-memory", "cache-json", "cache-redb"] }
 ```
 ```rust,ignore
 use yt_dlp::prelude::*;
@@ -1673,7 +1673,7 @@ Register async functions to be called when events occur:
 
 ```toml
 [dependencies]
-yt-dlp = { version = "2.10.0", features = ["hooks"] }
+yt-dlp = { version = "2.10.1", features = ["hooks"] }
 ```
 
 - 🎣 Registering a hook for download events:
@@ -1771,7 +1771,7 @@ Send events to external HTTP endpoints with automatic retry:
 
 ```toml
 [dependencies]
-yt-dlp = { version = "2.10.0", features = ["webhooks"] }
+yt-dlp = { version = "2.10.1", features = ["webhooks"] }
 ```
 
 - 📡 Registering a webhook:
@@ -1932,7 +1932,7 @@ Enable real-time, aggregate metrics with zero manual bookkeeping:
 
 ```toml
 [dependencies]
-yt-dlp = { version = "2.10.0", features = ["statistics"] }
+yt-dlp = { version = "2.10.1", features = ["statistics"] }
 ```
 
 The [`StatisticsTracker`](https://docs.rs/yt-dlp/latest/yt_dlp/stats/struct.StatisticsTracker.html) subscribes to the internal event bus in a background task and continuously updates running counters. Call `snapshot()` at any time to obtain an atomic view of all metrics:
@@ -1974,12 +1974,19 @@ The snapshot exposes:
 
 ### 🔐 Proxy Support
 
-The library supports HTTP, HTTPS, and SOCKS5 proxies for both `yt-dlp` and `reqwest` downloads:
+The library supports HTTP, HTTPS, and SOCKS5 proxies (`yt-dlp --proxy` supports SOCKS5 natively; in-process `reqwest`
+SOCKS5 routing requires enabling `reqwest`'s `socks` feature).
+The proxy URL scheme (`http://`, `https://`, `socks5://`) determines the proxy transport protocol, while `ProxyType`
+describes the server kind. By default, all proxy types route **both `http://` and `https://`** requests through the
+proxy (`ProxyScope::All`). You can optionally narrow in-process `reqwest` routing to a single scheme with
+`.with_scope(ProxyScope::HttpOnly)` or `.with_scope(ProxyScope::HttpsOnly)`, and exclude domains from `reqwest`
+proxying with `.with_no_proxy(...)` (note that `yt-dlp --proxy` always routes all HTTP and HTTPS traffic through the
+proxy URL and honors the `NO_PROXY` environment variable for bypass rules):
 
-- 🔐 Configuring a proxy with authentication:
+- 🔐 Configuring a proxy with authentication, bypass list, and optional scope:
 ```rust,no_run
 use yt_dlp::Downloader;
-use yt_dlp::client::proxy::{ProxyConfig, ProxyType};
+use yt_dlp::client::proxy::{ProxyConfig, ProxyScope, ProxyType};
 use yt_dlp::client::deps::Libraries;
 use std::path::PathBuf;
 
@@ -1993,10 +2000,14 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
         libraries_dir.join("ffmpeg")
     );
 
-    // Configure proxy with authentication
+    // Default scope (`ProxyScope::All`) routes both http:// and https:// requests through the proxy
     let proxy = ProxyConfig::new(ProxyType::Http, "http://proxy.example.com:8080")
         .with_auth("username", "password")
         .with_no_proxy(vec!["localhost".to_string(), "127.0.0.1".to_string()]);
+
+    // Optionally restrict reqwest to proxy only https:// requests (`http://` goes direct)
+    let _https_only = ProxyConfig::new(ProxyType::Https, "https://proxy.example.com:8443")
+        .with_scope(ProxyScope::HttpsOnly);
 
     // Build Downloader with proxy
     let downloader = Downloader::builder(libraries, output_dir)
@@ -2014,11 +2025,11 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Supported proxy types:
-- **HTTP/HTTPS**: Standard HTTP proxies
-- **SOCKS5**: SOCKS5 proxies for more flexibility
-- **Authentication**: Username/password authentication
-- **No-proxy list**: Exclude specific domains from proxying
+Supported proxy options:
+- **Proxy protocols (`ProxyType`)**: `Http`, `Https`, and `Socks5` — the proxy URL scheme determines the proxy transport protocol; all types route both `http://` and `https://` requests by default (`ProxyScope::All`)
+- **Scheme scope (`ProxyScope`)**: `All` (default), `HttpOnly`, or `HttpsOnly` to restrict in-process `reqwest` routing to a single scheme (`yt-dlp --proxy` always routes all traffic)
+- **Authentication**: Username/password authentication via `.with_auth(...)`
+- **No-proxy list**: Exclude specific domains from in-process `reqwest` proxying via `.with_no_proxy(...)` (`yt-dlp` uses the `NO_PROXY` environment variable)
 
 ### 🔑 Authentication & Cookies
 
@@ -2233,7 +2244,7 @@ Enable the feature in your `Cargo.toml`:
 
 ```toml
 [dependencies]
-yt-dlp = { version = "2.10.0", features = ["live-recording"] }
+yt-dlp = { version = "2.10.1", features = ["live-recording"] }
 ```
 
 #### 📥 Basic live recording (reqwest engine)
@@ -2307,7 +2318,7 @@ Enable the feature in your `Cargo.toml`:
 
 ```toml
 [dependencies]
-yt-dlp = { version = "2.10.0", features = ["live-streaming"] }
+yt-dlp = { version = "2.10.1", features = ["live-streaming"] }
 ```
 
 ```rust,ignore

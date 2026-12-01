@@ -35,7 +35,7 @@ jobs:
 
       - name: ✅ Check unreleased commits
         id: check_commits
-        uses: boul2gom/actions/unreleased-commits@91c3e953b1066b576f0ccb124cc257a7acaea8d4 # v1.0.16
+        uses: boul2gom/actions/unreleased-commits@d1e56dbbdd0a1fc5586c3c460b3d68856f01a865 # v1.0.17
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           exclude_patterns: "[Github Actions],[skip ci]"
@@ -58,7 +58,7 @@ jobs:
 
       - name: ✅ Check CI status
         id: check_ci
-        uses: boul2gom/actions/ci-status@91c3e953b1066b576f0ccb124cc257a7acaea8d4 # v1.0.16
+        uses: boul2gom/actions/ci-status@d1e56dbbdd0a1fc5586c3c460b3d68856f01a865 # v1.0.17
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -176,7 +176,7 @@ jobs:
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       - name: 📌 Install cargo-release
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-release
 
@@ -217,7 +217,7 @@ jobs:
       - name: 📝 Generate release notes
         if: ${{ needs.check_updates.outputs.has_updates == 'true' }}
         id: generate_release_notes
-        uses: boul2gom/actions/release-notes@91c3e953b1066b576f0ccb124cc257a7acaea8d4 # v1.0.16
+        uses: boul2gom/actions/release-notes@d1e56dbbdd0a1fc5586c3c460b3d68856f01a865 # v1.0.17
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           version: ${{ steps.get_version.outputs.version }}
@@ -226,7 +226,7 @@ jobs:
 
       - name: 📝 Create GitHub Release
         if: ${{ needs.check_updates.outputs.has_updates == 'true' }}
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           token: ${{ steps.app-token.outputs.token }}
           tag_name: v${{ steps.get_version.outputs.version }}
@@ -257,7 +257,7 @@ jobs:
           private-key: ${{ secrets.CI_APP_KEY }}
 
       - name: 🤖 Update version dropdown
-        uses: boul2gom/actions/versions-dropdown@91c3e953b1066b576f0ccb124cc257a7acaea8d4 # v1.0.16
+        uses: boul2gom/actions/versions-dropdown@d1e56dbbdd0a1fc5586c3c460b3d68856f01a865 # v1.0.17
         with:
           token: ${{ steps.app-token.outputs.token }}
           gpg_key: ${{ secrets.GPG_PRIVATE_KEY }}

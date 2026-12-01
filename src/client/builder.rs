@@ -12,7 +12,7 @@ use crate::client::proxy::ProxyConfig;
 use crate::client::{Downloader, Libraries};
 use crate::download::config::speed_profile::SpeedProfile;
 use crate::download::manager::{DownloadManager, ManagerConfig};
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::extractor::ExtractorConfig;
 #[cfg(cache)]
 use crate::utils::fs;
@@ -134,7 +134,8 @@ impl DownloaderBuilder {
     pub fn with_proxy(mut self, proxy: ProxyConfig) -> Self {
         tracing::debug!(
             proxy_type = ?proxy.proxy_type(),
-            proxy_url = proxy.url(),
+            proxy_scope = ?proxy.scope(),
+            proxy_url = %proxy.redacted_url(),
             has_auth = proxy.username().is_some(),
             "🔧 Setting proxy configuration"
         );
@@ -311,6 +312,7 @@ impl DownloaderBuilder {
     /// # Errors
     ///
     /// Returns an error if:
+    /// - The configured proxy URL is invalid
     /// - The output directory cannot be created
     /// - The cache directories cannot be created (if caching is enabled)
     /// - The download manager cannot be initialized
@@ -334,6 +336,13 @@ impl DownloaderBuilder {
                 has_proxy = self.proxy.is_some(),
                 "🔧 Building Downloader instance"
             );
+        }
+
+        // Validate proxy configuration up front so DownloadManager never silently falls back to direct egress
+        if let Some(ref proxy) = self.proxy {
+            proxy
+                .to_reqwest_proxy()
+                .map_err(|e| Error::http(proxy.redacted_url(), "Invalid proxy configuration", e))?;
         }
 
         // Create output directory if it doesn't exist
