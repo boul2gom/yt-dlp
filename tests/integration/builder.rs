@@ -7,9 +7,15 @@ use yt_dlp::client::deps::Libraries;
 use yt_dlp::client::proxy::{ProxyConfig, ProxyType};
 use yt_dlp::download::SpeedProfile;
 use yt_dlp::error::Error;
+use yt_dlp::extractor::ExtractorBase;
 
 fn fake_libraries() -> Libraries {
     Libraries::new(PathBuf::from("/tmp/fake-yt-dlp"), PathBuf::from("/tmp/fake-ffmpeg"))
+}
+
+fn has_proxy_arg_pair(args: &[String], expected_url: &str) -> bool {
+    args.windows(2)
+        .any(|pair| pair[0] == "--proxy" && pair[1] == expected_url)
 }
 
 // ---------------------------------------------------------------------------
@@ -27,6 +33,22 @@ async fn build_with_defaults() {
     assert_eq!(downloader.output_dir(), dir.path());
     assert!(downloader.args().is_empty());
     assert!(downloader.proxy().is_none());
+    assert!(
+        !downloader
+            .youtube_extractor()
+            .build_base_args()
+            .iter()
+            .any(|a| a == "--proxy"),
+        "youtube extractor should not receive --proxy by default"
+    );
+    assert!(
+        !downloader
+            .generic_extractor()
+            .build_base_args()
+            .iter()
+            .any(|a| a == "--proxy"),
+        "generic extractor should not receive --proxy by default"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -339,4 +361,52 @@ async fn shutdown_and_check() {
     assert!(!downloader.is_shutdown_requested());
     downloader.shutdown();
     assert!(downloader.is_shutdown_requested());
+}
+
+// ---------------------------------------------------------------------------
+// Extractor proxy propagation
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn build_with_proxy_propagates_to_extractors() {
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    let proxy_url = "http://127.0.0.1:8080";
+    let proxy = ProxyConfig::new(ProxyType::Http, proxy_url);
+
+    let downloader = DownloaderBuilder::new(fake_libraries(), dir.path())
+        .with_proxy(proxy)
+        .build()
+        .await
+        .expect("build failed");
+
+    assert!(
+        has_proxy_arg_pair(&downloader.youtube_extractor().build_base_args(), proxy_url),
+        "youtube extractor args should contain --proxy {proxy_url}"
+    );
+    assert!(
+        has_proxy_arg_pair(&downloader.generic_extractor().build_base_args(), proxy_url),
+        "generic extractor args should contain --proxy {proxy_url}"
+    );
+}
+
+#[tokio::test]
+async fn build_with_proxy_auth_propagates_to_extractors() {
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    let proxy = ProxyConfig::new(ProxyType::Http, "http://127.0.0.1:8080").with_auth("alice", "s3cr3t");
+    let expected_url = "http://alice:s3cr3t@127.0.0.1:8080";
+
+    let downloader = DownloaderBuilder::new(fake_libraries(), dir.path())
+        .with_proxy(proxy)
+        .build()
+        .await
+        .expect("build failed");
+
+    assert!(
+        has_proxy_arg_pair(&downloader.youtube_extractor().build_base_args(), expected_url),
+        "youtube extractor args should include proxy auth URL"
+    );
+    assert!(
+        has_proxy_arg_pair(&downloader.generic_extractor().build_base_args(), expected_url),
+        "generic extractor args should include proxy auth URL"
+    );
 }

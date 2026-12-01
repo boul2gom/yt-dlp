@@ -371,16 +371,22 @@ impl DownloaderBuilder {
             ))
         };
 
-        // Add proxy argument to yt-dlp args if configured
-        let mut args = self.args;
-        if let Some(ref proxy) = self.proxy {
-            args.push("--proxy".to_string());
-            args.push(proxy.to_ytdlp_arg());
-        }
-
-        // Create extractors (must be mut so cookie args can be pushed)
+        // Create extractors (must be mut so proxy and cookie args can be pushed)
         let mut youtube_extractor = crate::extractor::Youtube::new(self.libraries.youtube.clone());
         let mut generic_extractor = crate::extractor::Generic::new(self.libraries.youtube.clone());
+
+        // Propagate proxy configuration to both extractors and raw args
+        let mut args = self.args;
+        if let Some(ref proxy) = self.proxy {
+            tracing::debug!(proxy_type = ?proxy.proxy_type(), "🔧 Passing proxy to extractors");
+            let proxy_arg = proxy.to_ytdlp_arg();
+            args.push("--proxy".to_string());
+            args.push(proxy_arg.clone());
+            youtube_extractor
+                .with_arg("--proxy".to_string())
+                .with_arg(proxy_arg.clone());
+            generic_extractor.with_arg("--proxy".to_string()).with_arg(proxy_arg);
+        }
 
         // Propagate cookie configuration to both extractors and raw args
         if let Some(ref path) = self.cookies {
