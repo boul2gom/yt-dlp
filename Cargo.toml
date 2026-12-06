@@ -104,7 +104,7 @@ thiserror = "2.0.21"
 m3u8-rs = { version = "6.0.1", optional = true }
 mp4ameta = "0.13.0"
 id3 = "1.17.3"
-lofty = "0.25.5"
+lofty = "0.26.0"
 
 # Compression and archives
 zip = { version = "9.6.1", default-features = false, features = ["deflate"] }
