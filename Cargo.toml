@@ -118,7 +118,7 @@ sha2 = "0.11.3"
 chrono = "0.4.45"
 
 # Text and pattern matching
-regex = "1.13.1"
+regex = "1.13.2"
 url = "2.5.9"
 
 # Type utilities
