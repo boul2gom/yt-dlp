@@ -35,7 +35,7 @@ jobs:
 
       - name: ✅ Check unreleased commits
         id: check_commits
-        uses: boul2gom/actions/unreleased-commits@d1e56dbbdd0a1fc5586c3c460b3d68856f01a865 # v1.0.17
+        uses: boul2gom/actions/unreleased-commits@cc03208df87de23874810f6ef025b91b73223079 # v1.0.18
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           exclude_patterns: "[Github Actions],[skip ci]"
@@ -58,7 +58,7 @@ jobs:
 
       - name: ✅ Check CI status
         id: check_ci
-        uses: boul2gom/actions/ci-status@d1e56dbbdd0a1fc5586c3c460b3d68856f01a865 # v1.0.17
+        uses: boul2gom/actions/ci-status@cc03208df87de23874810f6ef025b91b73223079 # v1.0.18
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -217,7 +217,7 @@ jobs:
       - name: 📝 Generate release notes
         if: ${{ needs.check_updates.outputs.has_updates == 'true' }}
         id: generate_release_notes
-        uses: boul2gom/actions/release-notes@d1e56dbbdd0a1fc5586c3c460b3d68856f01a865 # v1.0.17
+        uses: boul2gom/actions/release-notes@cc03208df87de23874810f6ef025b91b73223079 # v1.0.18
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           version: ${{ steps.get_version.outputs.version }}
@@ -257,7 +257,7 @@ jobs:
           private-key: ${{ secrets.CI_APP_KEY }}
 
       - name: 🤖 Update version dropdown
-        uses: boul2gom/actions/versions-dropdown@d1e56dbbdd0a1fc5586c3c460b3d68856f01a865 # v1.0.17
+        uses: boul2gom/actions/versions-dropdown@cc03208df87de23874810f6ef025b91b73223079 # v1.0.18
         with:
           token: ${{ steps.app-token.outputs.token }}
           gpg_key: ${{ secrets.GPG_PRIVATE_KEY }}
