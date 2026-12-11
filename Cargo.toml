@@ -124,7 +124,7 @@ url = "2.5.9"
 # Type utilities
 ordered-float = { version = "5.5.1", features = ["serde"] }
 uuid = { version = "1.29.3", features = ["v4"] }
-typed-builder = "0.23.2"
+typed-builder = "0.24.0"
 downcast-rs = "2.0.2"
 dyn-clone = { version = "1.0.20", optional = true }
 rand = "0.10.5"
