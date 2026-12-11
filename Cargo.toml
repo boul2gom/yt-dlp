@@ -115,7 +115,7 @@ xz2 = "0.1.7"
 sha2 = "0.11.3"
 
 # Date and time
-chrono = "0.4.45"
+chrono = "0.4.46"
 
 # Text and pattern matching
 regex = "1.13.2"
