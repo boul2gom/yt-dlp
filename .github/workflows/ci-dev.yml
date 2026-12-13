@@ -138,13 +138,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: 🛠️ Install cargo-deny
-        uses: taiki-e/install-action@b5943e8627bedc09bc7c26251a67519251c8f857 # cargo-deny
+        uses: taiki-e/install-action@0614e0a5e6fe0661086946cfd68c8fbcc0b19549 # cargo-deny
 
       - name: 🔐 Security, License and Dependency Audit
         run: cargo deny check
 
       - name: 🛠️ Install cargo-machete
-        uses: taiki-e/install-action@1be8381d143f5b1fb7dfca98b1edc78923f15dfa # cargo-machete
+        uses: taiki-e/install-action@669d1305746c2b29e22627c3c2b513f3041ad329 # cargo-machete
 
       - name: 🧹 Unused dependencies
         run: cargo machete
