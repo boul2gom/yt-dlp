@@ -30,7 +30,7 @@ pre-release-replacements = [
 
 [dependencies]
 thiserror = "2.0.21"
-tracing = "0.1.44"
+tracing = "0.1.45"
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
