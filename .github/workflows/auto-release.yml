@@ -176,7 +176,7 @@ jobs:
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: 📌 Install cargo-release
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
           tool: cargo-release
 
@@ -226,7 +226,7 @@ jobs:
 
       - name: 📝 Create GitHub Release
         if: ${{ needs.check_updates.outputs.has_updates == 'true' }}
-        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           token: ${{ steps.app-token.outputs.token }}
           tag_name: v${{ steps.get_version.outputs.version }}
