@@ -9,6 +9,9 @@
 .mise.toml
 .tool-versions
 
+# CodeGraph index
+.codegraph/
+
 # OS artefacts
 .DS_Store
 .DS_Store?
