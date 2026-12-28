@@ -39,7 +39,7 @@ jobs:
 
       - name: 🏷️ Label issues and PRs
         id: labeler
-        uses: boul2gom/actions/label-pr-issue@0aa5b04945a64d7989293ef110b1a4d1ce38653c # v1.0.21
+        uses: boul2gom/actions/label-pr-issue@03e33da7bda5e908a1d167f95650b33926d9bf46 # v1.1.1
         with:
           token: ${{ steps.app-token.outputs.token }}
           path_mappings: |
@@ -84,7 +84,7 @@ jobs:
           private-key: ${{ secrets.CI_APP_KEY }}
 
       - name: 🐛 Notify fixed issues
-        uses: boul2gom/actions/fix-notifier@0aa5b04945a64d7989293ef110b1a4d1ce38653c # v1.0.21
+        uses: boul2gom/actions/fix-notifier@03e33da7bda5e908a1d167f95650b33926d9bf46 # v1.1.1
         with:
           token: ${{ steps.app-token.outputs.token }}
 

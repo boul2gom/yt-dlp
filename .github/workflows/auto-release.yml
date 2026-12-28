@@ -35,7 +35,7 @@ jobs:
 
       - name: ✅ Check unreleased commits
         id: check_commits
-        uses: boul2gom/actions/unreleased-commits@0aa5b04945a64d7989293ef110b1a4d1ce38653c # v1.0.21
+        uses: boul2gom/actions/unreleased-commits@03e33da7bda5e908a1d167f95650b33926d9bf46 # v1.1.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           exclude_patterns: "[Github Actions],[skip ci]"
@@ -58,7 +58,7 @@ jobs:
 
       - name: ✅ Check CI status
         id: check_ci
-        uses: boul2gom/actions/ci-status@0aa5b04945a64d7989293ef110b1a4d1ce38653c # v1.0.21
+        uses: boul2gom/actions/ci-status@03e33da7bda5e908a1d167f95650b33926d9bf46 # v1.1.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -81,11 +81,6 @@ jobs:
 
       - name: 📁 Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: 📦 Cache Rust toolchain
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          prefix-key: rust-semver-
 
       - name: 🛠️ Set up Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -167,11 +162,6 @@ jobs:
           fetch-depth: 0
           token: ${{ steps.app-token.outputs.token }}
 
-      - name: 📦 Cache Rust toolchain
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          prefix-key: rust-toolchain-
-
       - name: 🛠️ Set up Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
@@ -217,7 +207,7 @@ jobs:
       - name: 📝 Generate release notes
         if: ${{ needs.check_updates.outputs.has_updates == 'true' }}
         id: generate_release_notes
-        uses: boul2gom/actions/release-notes@0aa5b04945a64d7989293ef110b1a4d1ce38653c # v1.0.21
+        uses: boul2gom/actions/release-notes@03e33da7bda5e908a1d167f95650b33926d9bf46 # v1.1.1
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
           version: ${{ steps.get_version.outputs.version }}
@@ -257,7 +247,7 @@ jobs:
           private-key: ${{ secrets.CI_APP_KEY }}
 
       - name: 🤖 Update version dropdown
-        uses: boul2gom/actions/versions-dropdown@0aa5b04945a64d7989293ef110b1a4d1ce38653c # v1.0.21
+        uses: boul2gom/actions/versions-dropdown@03e33da7bda5e908a1d167f95650b33926d9bf46 # v1.1.1
         with:
           token: ${{ steps.app-token.outputs.token }}
           gpg_key: ${{ secrets.GPG_PRIVATE_KEY }}

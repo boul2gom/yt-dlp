@@ -14,60 +14,10 @@ permissions:
 
 jobs:
   format:
-    name: 💄 Format code with Cargo formatter
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-
-    steps:
-      - name: 🛡️ Harden the runner (Audit all outbound calls)
-        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
-        with:
-          egress-policy: audit
-          
-      - name: 🔐 Generate ephemeral token from GitHub App
-        id: app-token
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          app-id: ${{ secrets.CI_APP_ID }}
-          private-key: ${{ secrets.CI_APP_KEY }}
-
-      - name: 📁 Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          token: ${{ steps.app-token.outputs.token }}
-          ref: ${{ github.head_ref || github.ref }}
-
-      - name: 🛠️ Set up nightly Rust (for rustfmt)
-        uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
-        with:
-          toolchain: nightly
-          components: rustfmt
-
-      - name: 💄 Format code with Cargo formatter
-        run: cargo +nightly fmt --all
-
-      - name: 🧹 Remove trailing blank lines
-        run: |
-          find src crates -name '*.rs' -exec sed -i -e :a -e '/^\n*$/{$d;N;ba' -e '}' {} +
-
-      - name: 🔐 Import GPG Key and setup Git
-        uses: crazy-max/ghaction-import-gpg@a5df6135843fedd691afbe38f541d68ee155b7fb # v7.1.0
-        with:
-          gpg_private_key: ${{ secrets.GPG_PRIVATE_KEY }}
-          passphrase: ${{ secrets.GPG_PASSPHRASE }}
-          trust_level: 5
-          git_user_signingkey: true
-          git_commit_gpgsign: true
-          git_tag_gpgsign: true
-          git_config_global: true
-          git_committer_name: "boul2gom-bot"
-          git_committer_email: "actions-bot@boul2gom.com"
-
-      - name: 🤖 Commit formatted code
-        uses: stefanzweifel/git-auto-commit-action@ba8f12b1ba51822476f48735ae8e6308bd9f8be6 # v7.3.1
-        with:
-          commit_message: "💄 Format code with rustfmt [skip ci]"
-          commit_user_name: "boul2gom-bot"
-          commit_user_email: "actions-bot@boul2gom.com"
-          commit_author: "boul2gom-bot <actions-bot@boul2gom.com>"
+    name: 💄 Format
+    uses: boul2gom/actions/.github/workflows/rust-format.yml@03e33da7bda5e908a1d167f95650b33926d9bf46 # v1.1.1
+    secrets:
+      CI_APP_ID: ${{ secrets.CI_APP_ID }}
+      CI_APP_KEY: ${{ secrets.CI_APP_KEY }}
+      GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+      GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}

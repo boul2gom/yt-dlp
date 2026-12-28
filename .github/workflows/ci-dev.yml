@@ -9,11 +9,39 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # Never cancel a run on develop: its result decides whether the next release may happen.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  CLICOLOR: 1
+  # Debug information makes the build slower and the caches bigger. A panic still prints its file and line.
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+# One cache per kind of compilation. Jobs that share a name must build the same thing with the same features, otherwise
+# all but one of them compile every dependency again on every run.
 jobs:
-  check-spell:
-    name: 📝 Check spelling
+  plan:
+    name: 🔍 Detect changes
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      changed: ${{ steps.paths.outputs.changed }}
+    steps:
+      - name: 🔍 Detect changed paths
+        id: paths
+        uses: boul2gom/actions/changed-paths@03e33da7bda5e908a1d167f95650b33926d9bf46 # v1.1.1
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          # The READMEs are compiled as doctests.
+          filters: |
+            rust:!*.md README.md crates/media-seek/README.md !scripts/ !.github/ .github/workflows/ci-dev.yml !renovate.json !rustfmt.toml !typos.toml !deny.toml !sonar-project.properties !.gitignore
+            dependencies:Cargo.lock Cargo.toml crates/media-seek/Cargo.toml deny.toml
+
+  style:
+    name: 💄 Check spelling & formatting
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -24,9 +52,19 @@ jobs:
       - name: 📝 Check spelling
         uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
 
-  check-format:
-    name: 💄 Check formatting
-    if: github.event_name == 'pull_request'
+      # On develop, ci-fmt.yml formats the code itself.
+      - name: 🛠️ Install nightly rustfmt
+        if: github.event_name == 'pull_request'
+        run: rustup toolchain install nightly --profile minimal --component rustfmt --no-self-update
+
+      - name: 💄 Check formatting
+        if: github.event_name == 'pull_request'
+        run: cargo +nightly fmt --all -- --check
+
+  lint:
+    name: 🦀 Clippy & documentation
+    needs: [plan]
+    if: fromJSON(needs.plan.outputs.changed).rust == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -34,14 +72,126 @@ jobs:
       - name: 📁 Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: 🛠️ Set up nightly Rust (for rustfmt)
-        uses: dtolnay/rust-toolchain@433b34784f5b975f1a98afdfcd8723899f9db394 # nightly
+      - name: 🦀 Set up Rust
+        uses: boul2gom/actions/rust-setup@03e33da7bda5e908a1d167f95650b33926d9bf46 # v1.1.1
         with:
-          toolchain: nightly
-          components: rustfmt
+          cache: lint
+          components: clippy
 
-      - name: 💄 Check formatting
-        run: cargo +nightly fmt --all -- --check
+      - name: 🦀 Check with Clippy
+        run: cargo clippy --workspace --all-features --all-targets -- -D warnings
+
+      - name: 📚 Check the links of the documentation
+        run: cargo doc --workspace --all-features --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  features:
+    name: 🧩 Optional features
+    needs: [plan]
+    if: fromJSON(needs.plan.outputs.changed).rust == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: 📁 Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: 🦀 Set up Rust
+        uses: boul2gom/actions/rust-setup@03e33da7bda5e908a1d167f95650b33926d9bf46 # v1.1.1
+        with:
+          cache: features
+          components: clippy
+
+      - name: 🦀 Check the build without any cache feature
+        run: cargo check --no-default-features --features rustls
+
+      - name: 🦀 Check each optional feature alone, tests included
+        run: |
+          for feature in cache-memory cache-json cache-redb cache-redis hooks webhooks statistics live-recording live-streaming; do
+            echo "::group::$feature"
+            cargo clippy --no-default-features --features "rustls,$feature" --all-targets -- -D warnings
+            echo "::endgroup::"
+          done
+
+  test:
+    name: 🧪 Tests & doctests
+    needs: [plan]
+    if: fromJSON(needs.plan.outputs.changed).rust == 'true'
+    runs-on: ubuntu-latest
+    env:
+      REDIS_URL: redis://localhost:6379
+    permissions:
+      contents: read
+    services:
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 1s
+          --health-timeout 2s
+          --health-retries 5
+    steps:
+      - name: 📁 Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: 🦀 Set up Rust
+        uses: boul2gom/actions/rust-setup@03e33da7bda5e908a1d167f95650b33926d9bf46 # v1.1.1
+        with:
+          cache: test
+
+      - name: 🧪 Run unit and integration tests
+        run: cargo test --test unit --test integration --all-features
+
+      - name: 📚 Run doc tests
+        run: cargo test --doc --workspace --all-features
+
+  platforms:
+    name: 🖥️ Tests on ${{ matrix.os }}
+    needs: [plan]
+    if: fromJSON(needs.plan.outputs.changed).rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - name: 📁 Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: 🦀 Set up Rust
+        uses: boul2gom/actions/rust-setup@03e33da7bda5e908a1d167f95650b33926d9bf46 # v1.1.1
+        with:
+          cache: platforms
+
+      - name: 🧪 Run unit and integration tests
+        run: cargo test --test unit --test integration --all-features
+
+  analysis:
+    name: 🔍 Static analysis
+    needs: [plan]
+    if: github.event_name != 'pull_request' || fromJSON(needs.plan.outputs.changed).rust == 'true' || fromJSON(needs.plan.outputs.changed).dependencies == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: 📁 Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: 🛠️ Install cargo-deny and cargo-machete
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037 # v2.91.10
+        with:
+          tool: cargo-deny,cargo-machete
+
+      - name: 🔐 Security, License and Dependency Audit
+        run: cargo deny check
+
+      - name: 🧹 Unused dependencies
+        run: cargo machete
 
   dependency-review:
     name: 📦 Dependency review
@@ -56,161 +206,22 @@ jobs:
       - name: 📦 Review dependencies
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
 
-  build-and-test:
-    name: 🦀 Build & Test
-    runs-on: ubuntu-latest
-    needs: [check-spell]
-    env:
-      CLICOLOR: 1
-      REDIS_URL: redis://localhost:6379
-    permissions:
-      contents: read
-    services:
-      redis:
-        image: redis:8-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 1s
-          --health-timeout 2s
-          --health-retries 5
-
-    steps:
-      - name: 📁 Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: 📦 Cache Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "yt-dlp"
-
-      - name: 🛠️ Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-        with:
-          components: clippy
-
-      - name: 🦀 Check with Clippy
-        run: cargo clippy --workspace --all-features --all-targets -- -D warnings
-
-      - name: 🦀 Check the build without any cache feature
-        run: cargo check --no-default-features --features rustls
-
-      - name: 🦀 Check each optional feature alone, tests included
-        run: |
-          for feature in cache-memory cache-json cache-redb cache-redis hooks webhooks statistics live-recording live-streaming; do
-            echo "::group::$feature"
-            cargo clippy --no-default-features --features "rustls,$feature" --all-targets -- -D warnings
-            echo "::endgroup::"
-          done
-
-      - name: 📦 Build test targets
-        run: cargo test --no-run --test unit --test integration --all-features
-
-      - name: 🧪 Run unit tests
-        run: cargo test --test unit --all-features
-
-      - name: 🔗 Run integration tests
-        run: cargo test --test integration --all-features
-
-  other-platforms:
-    name: 🖥️ Test on ${{ matrix.os }}
-    needs: [check-spell]
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    env:
-      CLICOLOR: 1
-    permissions:
-      contents: read
-    steps:
-      - name: 📁 Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: 📦 Cache Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "yt-dlp"
-
-      - name: 🛠️ Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-
-      - name: 🧪 Run unit and integration tests
-        run: cargo test --test unit --test integration --all-features
-
-  doc-tests:
-    name: 📚 Test docs
-    needs: [check-spell]
-    runs-on: ubuntu-latest
-    env:
-      CLICOLOR: 1
-    permissions:
-      contents: read
-    steps:
-      - name: 📁 Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: 📦 Cache Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "yt-dlp"
-
-      - name: 🛠️ Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-
-      - name: 📚 Run doc tests
-        run: cargo test --doc --workspace --all-features
-
-      - name: 📚 Check the links of the documentation
-        run: cargo doc --workspace --all-features --no-deps
-        env:
-          RUSTDOCFLAGS: -D warnings
-
-  analysis:
-    name: 🔍 Static analysis
-    needs: [build-and-test]
-    runs-on: ubuntu-latest
-    env:
-      CLICOLOR: 1
-    permissions:
-      contents: read
-    steps:
-      - name: 📁 Check out the repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: 🛠️ Install cargo-deny
-        uses: taiki-e/install-action@6020ccea4c571552a930a0fd64cc1df0ae84c6a3 # cargo-deny
-
-      - name: 🔐 Security, License and Dependency Audit
-        run: cargo deny check
-
-      - name: 🛠️ Install cargo-machete
-        uses: taiki-e/install-action@d8c54e8376725832aa1723462b5444cb4dda0bfa # cargo-machete
-
-      - name: 🧹 Unused dependencies
-        run: cargo machete
-
-  e2e-tests:
+  e2e:
     name: 🚀 E2E tests
-    needs: [build-and-test, doc-tests]
+    needs: [plan]
+    if: fromJSON(needs.plan.outputs.changed).rust == 'true'
     runs-on: ubuntu-latest
-    env:
-      CLICOLOR: 1
     permissions:
       contents: read
     steps:
       - name: 📁 Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: 📦 Cache Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: 🦀 Set up Rust
+        uses: boul2gom/actions/rust-setup@03e33da7bda5e908a1d167f95650b33926d9bf46 # v1.1.1
         with:
-          shared-key: "yt-dlp"
-
-      - name: 🛠️ Set up Rust toolchain
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+          cache: test
+          save-cache: false
 
       - name: 🛠️ Install ffmpeg from boul2gom/ffmpeg-builds
         run: |
@@ -228,3 +239,13 @@ jobs:
 
       - name: 🚀 Run E2E tests
         run: cargo test --test e2e --all-features -- --test-threads=1
+
+  ci-pass:
+    name: ✅ CI is green
+    needs: [plan, style, lint, features, test, platforms, analysis, dependency-review, e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: ✅ Fail if a job failed or was cancelled
+        run: exit ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && 1 || 0 }}
