@@ -41,13 +41,6 @@ jobs:
           shared-key: "codeql"
           cache-targets: false
 
-      - name: 📦 Restore compiled dependencies
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/
-          key: target-full-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: target-full-${{ runner.os }}-
-
       - name: 🛠️ Set up Rust toolchain
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 

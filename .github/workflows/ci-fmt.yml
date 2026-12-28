@@ -15,7 +15,7 @@ permissions:
 jobs:
   format:
     name: 💄 Format
-    uses: boul2gom/actions/.github/workflows/rust-format.yml@03e33da7bda5e908a1d167f95650b33926d9bf46 # v1.1.1
+    uses: boul2gom/actions/.github/workflows/rust-format.yml@603a9b1c9b5ab902fe089a9e8807d6ff15aa8048 # v1.1.3
     secrets:
       CI_APP_ID: ${{ secrets.CI_APP_ID }}
       CI_APP_KEY: ${{ secrets.CI_APP_KEY }}
