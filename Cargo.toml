@@ -83,7 +83,7 @@ tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "fs", "ti
 reqwest = { version = "0.13.5", features = ["json", "stream", "http2", "charset", "gzip", "brotli"], default-features = false }
 tokio-stream = { version = "0.1.19", features = ["sync"] }
 futures-util = "0.3.34"
-async-trait = "0.1.92"
+async-trait = "0.1.95"
 tokio-util = "0.7.20"
 
 # Cache backends (optional)
