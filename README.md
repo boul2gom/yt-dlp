@@ -222,7 +222,7 @@ This library now supports downloading from **1,800+ websites** through a flexibl
 
 - **`Downloader`** - Universal client supporting all sites via the extractors
 - **`extractor::Youtube`** - Highly optimized YouTube extractor with platform-specific features:
-  - Player client selection (Android, iOS, Web, TvEmbedded) for bypassing restrictions
+  - Player client selection (Android, iOS, Web) for bypassing restrictions
   - Format presets (Best, Premium, High, Medium, Low, AudioOnly, ModernCodecs)
   - YouTube-specific methods: `search()`, `fetch_channel()`, `fetch_user()`, `fetch_playlist_paginated()`
 - **`extractor::Generic`** - Universal extractor for all other sites with authentication support
@@ -601,7 +601,8 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let format_path = downloader.download_format(&video_format, "my-video-stream.mp4").await?;
     
     let audio_format = video.worst_audio_format().unwrap();
-    let audio_path = downloader.download_format(&audio_format, "my-audio-stream.mp3").await?;
+    let audio_name = format!("my-audio-stream.{}", audio_format.download_info.ext.as_str());
+    let audio_path = downloader.download_format(&audio_format, audio_name).await?;
     
     Ok(())
 }
@@ -631,12 +632,13 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let video = downloader.fetch_video_infos(url).await?;
 
     let audio_format = video.best_audio_format().unwrap();
-    let audio_path = downloader.download_format(&audio_format, "audio-stream.mp3").await?;
+    let audio_name = format!("audio-stream.{}", audio_format.download_info.ext.as_str());
+    let audio_path = downloader.download_format(&audio_format, &audio_name).await?;
 
     let video_format = video.worst_video_format().unwrap();
     let video_path = downloader.download_format(&video_format, "video-stream.mp4").await?;
 
-    let output_path = downloader.combine_audio_and_video("audio-stream.mp3", "video-stream.mp4", "my-output.mp4").await?;
+    let output_path = downloader.combine_audio_and_video(&audio_name, "video-stream.mp4", "my-output.mp4").await?;
     Ok(())
 }
 ```

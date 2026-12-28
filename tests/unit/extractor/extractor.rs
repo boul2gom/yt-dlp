@@ -205,7 +205,6 @@ fn player_client_debug() {
     assert_eq!(format!("{:?}", PlayerClient::Android), "Android");
     assert_eq!(format!("{:?}", PlayerClient::IOS), "IOS");
     assert_eq!(format!("{:?}", PlayerClient::Web), "Web");
-    assert_eq!(format!("{:?}", PlayerClient::TvEmbedded), "TvEmbedded");
 }
 
 #[test]
@@ -286,15 +285,6 @@ fn build_base_args_with_player_client_web() {
     let args = yt.build_base_args();
     let ea_value = args.iter().find(|a| a.contains("youtube:")).unwrap();
     assert!(ea_value.contains("player_client=web"));
-}
-
-#[test]
-fn build_base_args_with_player_client_tv_embedded() {
-    let mut yt = Youtube::new(PathBuf::from("yt-dlp"));
-    yt.with_player_client(PlayerClient::TvEmbedded);
-    let args = yt.build_base_args();
-    let ea_value = args.iter().find(|a| a.contains("youtube:")).unwrap();
-    assert!(ea_value.contains("player_client=tv_embedded"));
 }
 
 #[test]

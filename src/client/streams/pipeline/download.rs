@@ -279,13 +279,8 @@ impl Downloader {
     ) -> crate::error::Result<PathBuf> {
         tracing::debug!(title = video.title, "📥 Downloading audio stream");
 
-        let best_audio = video.best_audio_format().ok_or_else(|| Error::FormatNotAvailable {
-            video_id: video.id.clone(),
-            format_type: FormatType::Audio,
-            available_formats: video.formats.iter().map(|f| f.format_id.clone()).collect(),
-        })?;
-
-        self.download_format_to_path(best_audio, output).await
+        self.download_audio_stream_with_quality_to_path(video, output, AudioQuality::Best, AudioCodecPreference::Any)
+            .await
     }
 
     /// Downloads a format.

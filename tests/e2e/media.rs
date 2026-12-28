@@ -422,3 +422,74 @@ async fn post_processing_can_replace_its_input() {
     decode(&file);
     assert!(describe(&file).contains("80x60"));
 }
+
+#[tokio::test]
+async fn long_chapters_of_mp4_keep_their_times() {
+    let mut site = Site::new().await;
+    let video = "-f lavfi -i testsrc=size=32x32:rate=1:duration=900 -c:v libx264 -video_track_timescale 15360";
+    site.offer("v.mp4", video, ("avc1", "none")).await;
+    let audio = "-f lavfi -i anullsrc=r=44100:cl=mono:d=900 -c:a aac";
+    site.offer("a.m4a", audio, ("none", "mp4a.40.2")).await;
+    let mut video = site.video();
+    let times = [0, 26, 248, 359, 483, 550, 643, 748, 817, 900];
+    let chapters = times
+        .windows(2)
+        .map(|time| json!({"start_time": time[0], "end_time": time[1], "title": "x"}));
+    video.chapters = serde_json::from_value(chapters.collect()).unwrap();
+
+    let file = site.downloader.download_video(&video, "x.mp4").await.unwrap();
+    // Copies the chapters in turn
+    let config = PostProcessConfig::new().with_framerate(1);
+    let processed = site.downloader.postprocess_video(&file, "y.mp4", config).await.unwrap();
+
+    for file in [file, processed] {
+        let description = describe(&file);
+        for start in &times[..9] {
+            assert!(
+                description.contains(&format!(": start {start}.000000")),
+                "{start}: {description}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn audio_stream_is_converted_to_the_requested_file_type() {
+    let mut site = Site::new().await;
+    site.offer_mp4().await;
+    let video = site.video();
+
+    let sound = site.downloader.download_audio_stream(&video, "x.mp3").await.unwrap();
+    let built = site
+        .downloader
+        .download(&video, "y.mp3")
+        .execute_audio_stream()
+        .await
+        .unwrap();
+    for file in [sound, built] {
+        assert_eq!(codecs(&file), ["mp3"]);
+        decode(&file);
+    }
+
+    let untouched = site.downloader.download_audio_stream(&video, "x.m4a").await.unwrap();
+    assert_eq!(codecs(&untouched), ["aac"]);
+}
+
+#[tokio::test]
+async fn tagging_a_file_that_is_not_mp3_leaves_it_intact() {
+    let mut site = Site::new().await;
+    site.offer_mp4().await;
+    let video = site.video();
+    let file = site
+        .downloader
+        .download_format(&video.formats[1], "x.mp3")
+        .await
+        .unwrap();
+
+    let result = yt_dlp::metadata::MetadataManager::new()
+        .add_metadata(&file, &video)
+        .await;
+
+    assert!(result.is_err());
+    decode(&file);
+}

@@ -3,6 +3,8 @@
 //! This module provides functions to add metadata and thumbnails to MP3 files
 //! using the ID3 tag format.
 
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use id3::frame::{Content as ID3Content, ExtendedText as ID3ExtendedText};
@@ -63,7 +65,7 @@ impl MetadataManager {
         let file_path_clone = file_path.clone();
 
         tokio::task::spawn_blocking(move || {
-            let mut tag = ID3Tag::read_from_path(&file_path_clone).unwrap_or_else(|_| ID3Tag::new());
+            let mut tag = read_tag(&file_path_clone)?;
             apply_id3_metadata(&mut tag, &metadata, &playlist_info);
             apply_id3_technical_metadata(&mut tag, &audio_info);
 
@@ -121,7 +123,7 @@ impl MetadataManager {
         let file_path_clone = file_path.clone();
         tokio::task::spawn_blocking(move || {
             // Load existing tag or create a new one
-            let mut tag = ID3Tag::read_from_path(&file_path_clone).unwrap_or_else(|_| ID3Tag::new());
+            let mut tag = read_tag(&file_path_clone)?;
 
             // Create picture frame
             let picture = ID3Frame::with_content(
@@ -152,6 +154,22 @@ impl MetadataManager {
 
         Ok(())
     }
+}
+
+/// Reads the tag of a file, empty if it has none.
+///
+/// # Errors
+///
+/// Returns an error for an MP4, WebM or Ogg file named `.mp3`: a tag at its start would make it unreadable.
+fn read_tag(path: &Path) -> Result<ID3Tag> {
+    let mut start = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(8).read_to_end(&mut start))
+        .map_err(|e| Error::io_with_path("read MP3 file", path, e))?;
+    if start.ends_with(b"ftyp") || start.starts_with(b"\x1a\x45\xdf\xa3") || start.starts_with(b"OggS") {
+        return Err(Error::metadata("write ID3 tags", path, "not an MP3 file"));
+    }
+    Ok(ID3Tag::read_from_path(path).unwrap_or_else(|_| ID3Tag::new()))
 }
 
 fn apply_id3_metadata(

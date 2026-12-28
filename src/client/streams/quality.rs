@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use super::pipeline::mux::{MuxRequest, select_streams};
+use crate::client::download_builder::needs_conversion;
 use crate::client::streams::selection::VideoSelection;
 use crate::error::{Error, Result};
 use crate::model::Video;
@@ -159,41 +160,6 @@ impl Downloader {
             .await
     }
 
-    /// Helper function to download a specific type of stream with quality preferences
-    async fn download_stream_with_quality<F, Q, C>(
-        &self,
-        video: &Video,
-        output: impl Into<PathBuf>,
-        quality: Q,
-        codec: C,
-        format_type: FormatType,
-        select_format: F,
-    ) -> Result<PathBuf>
-    where
-        F: FnOnce(&Video, Q, C) -> Option<crate::model::format::Format>,
-        Q: std::fmt::Debug,
-        C: std::fmt::Debug,
-    {
-        let output: PathBuf = output.into();
-
-        tracing::debug!(
-            video_id = video.id,
-            output = ?output,
-            quality = ?quality,
-            codec = ?codec,
-            stream_type = %format_type,
-            "📥 Downloading stream with quality preferences"
-        );
-
-        let format = select_format(video, quality, codec).ok_or_else(|| Error::FormatNotAvailable {
-            video_id: video.id.clone(),
-            format_type,
-            available_formats: video.formats.iter().map(|f| f.format_id.clone()).collect(),
-        })?;
-
-        self.download_format_to_path(&format, &output).await
-    }
-
     /// Downloads a video stream with quality preferences to a specific path.
     ///
     /// Unlike [`download_video_stream_with_quality`](Self::download_video_stream_with_quality),
@@ -212,10 +178,14 @@ impl Downloader {
         quality: VideoQuality,
         codec: VideoCodecPreference,
     ) -> Result<PathBuf> {
-        self.download_stream_with_quality(video, output, quality, codec, FormatType::Video, |v, q, c| {
-            v.select_video_format(q, c).cloned()
-        })
-        .await
+        let format = video
+            .select_video_format(quality, codec)
+            .ok_or_else(|| Error::FormatNotAvailable {
+                video_id: video.id.clone(),
+                format_type: FormatType::Video,
+                available_formats: video.formats.iter().map(|f| f.format_id.clone()).collect(),
+            })?;
+        self.download_format_to_path(format, output).await
     }
 
     /// Downloads an audio stream with the specified quality preferences.
@@ -267,6 +237,8 @@ impl Downloader {
 
     /// Downloads an audio stream with quality preferences to a specific path.
     ///
+    /// The sound is converted if the site does not offer the audio file type that `output` asks for.
+    ///
     /// Unlike [`download_audio_stream_with_quality`](Self::download_audio_stream_with_quality),
     /// this method writes the file to the exact path specified, ignoring the configured `output_dir`.
     ///
@@ -283,9 +255,26 @@ impl Downloader {
         quality: AudioQuality,
         codec: AudioCodecPreference,
     ) -> Result<PathBuf> {
-        self.download_stream_with_quality(video, output, quality, codec, FormatType::Audio, |v, q, c| {
-            v.select_audio_format(q, c).cloned()
-        })
-        .await
+        let output: PathBuf = output.into();
+        let format = video
+            .select_audio_format(quality, codec.clone())
+            .ok_or_else(|| Error::FormatNotAvailable {
+                video_id: video.id.clone(),
+                format_type: FormatType::Audio,
+                available_formats: video.formats.iter().map(|f| f.format_id.clone()).collect(),
+            })?;
+        if !needs_conversion(&output, format) {
+            return self.download_format_to_path(format, output).await;
+        }
+
+        // The builder resolves relative paths against the output directory
+        let output =
+            std::path::absolute(&output).map_err(|e| Error::io_with_path("resolve output path", &output, e))?;
+        self.download(video, output)
+            .audio_quality(quality)
+            .audio_codec(codec)
+            .audio_only()
+            .execute()
+            .await
     }
 }

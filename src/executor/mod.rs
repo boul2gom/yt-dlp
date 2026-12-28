@@ -9,6 +9,7 @@ pub mod process;
 use std::path::PathBuf;
 use std::time::Duration;
 
+pub(crate) use ffmpeg::run_ffmpeg;
 pub use ffmpeg::{FfmpegArgs, run_ffmpeg_with_tempfile};
 pub use process::{ProcessOutput, execute_command};
 #[cfg(feature = "live-recording")]

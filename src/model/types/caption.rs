@@ -111,6 +111,7 @@ pub struct Subtitle {
     /// The language code of the subtitle (e.g., 'en', 'fr', 'es').
     pub language_code: Option<String>,
     /// The full language name (e.g., 'English', 'French', 'Spanish').
+    #[serde(rename = "name")]
     pub language_name: Option<String>,
     /// The URL of the subtitle file.
     pub url: String,

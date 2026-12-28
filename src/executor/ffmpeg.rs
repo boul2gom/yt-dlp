@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use super::Executor;
+use super::{Executor, ProcessOutput};
 use crate::error::{Error, Result};
 use crate::utils::fs::{TempFileGuard, create_temp_path};
 
@@ -152,6 +152,27 @@ impl Default for FfmpegArgs {
     }
 }
 
+/// Executes FFmpeg with arguments that end with the output path.
+///
+/// FFmpeg 9 picks such a fine timescale for some MP4 files that chapters over 3 minutes overflow it
+/// and all end up at the start, hence the timescale of the previous versions.
+pub(crate) async fn run_ffmpeg(ffmpeg_path: &Path, args: Vec<String>, timeout: Duration) -> Result<ProcessOutput> {
+    let output_extension = args.last().and_then(|output| Path::new(output).extension()?.to_str());
+    if output_extension.is_some_and(|e| matches!(e.to_lowercase().as_str(), "mp4" | "m4a" | "m4v" | "mov")) {
+        let mut fixed = args.clone();
+        fixed.splice(
+            args.len() - 1..args.len() - 1,
+            ["-movie_timescale".into(), "1000".into()],
+        );
+        match Executor::new(ffmpeg_path, fixed, timeout).execute().await {
+            // FFmpeg 4 does not have this option, nor this problem
+            Err(Error::CommandFailed { stderr, .. }) if stderr.contains("movie_timescale") => {}
+            result => return result,
+        }
+    }
+    Executor::new(ffmpeg_path, args, timeout).execute().await
+}
+
 /// Executes an FFmpeg command writing to a temporary file, then renames over the original.
 ///
 /// This is the common pattern used by metadata operations: write to a temp file,
@@ -191,9 +212,7 @@ pub async fn run_ffmpeg_with_tempfile(
 
     let final_args = args.overwrite().output(temp_output_str).build();
 
-    Executor::new(ffmpeg_path.to_path_buf(), final_args, timeout)
-        .execute()
-        .await?;
+    run_ffmpeg(ffmpeg_path, final_args, timeout).await?;
 
     tokio::fs::rename(temp_output.path(), base_path)
         .await

@@ -1,7 +1,7 @@
 //! YouTube extractor with platform-specific optimizations.
 //!
 //! This extractor provides highly optimized YouTube downloading with:
-//! - Player client selection (Android, iOS, Web, TV Embedded)
+//! - Player client selection (Android, iOS, Web)
 //! - Format presets for common use cases
 //! - YouTube-specific shortcuts (channel, user, search)
 //! - Performance optimizations
@@ -27,8 +27,6 @@ pub enum PlayerClient {
     IOS,
     /// Web client (all formats available, well-tested)
     Web,
-    /// TV Embedded client (bypasses age restrictions)
-    TvEmbedded,
 }
 
 impl PlayerClient {
@@ -37,7 +35,6 @@ impl PlayerClient {
             PlayerClient::Android => "android",
             PlayerClient::IOS => "ios",
             PlayerClient::Web => "web",
-            PlayerClient::TvEmbedded => "tv_embedded",
         }
     }
 }

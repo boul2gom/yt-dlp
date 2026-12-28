@@ -9,7 +9,7 @@ use std::time::Duration;
 use crate::client::Libraries;
 use crate::download::config::postprocess::PostProcessConfig;
 use crate::error::{Error, Result};
-use crate::executor::Executor;
+use crate::executor::run_ffmpeg;
 use crate::utils::fs::{TempFileGuard, create_temp_path};
 use crate::utils::{try_extension, try_path_str};
 
@@ -68,9 +68,7 @@ pub async fn apply_postprocess(
         "✂️ Executing FFmpeg post-processing command"
     );
 
-    let executor = Executor::new(libraries.ffmpeg.clone(), args, timeout);
-
-    let result = executor.execute().await;
+    let result = run_ffmpeg(&libraries.ffmpeg, args, timeout).await;
 
     match &result {
         Ok(_) => tracing::debug!(

@@ -57,3 +57,5 @@ mod subtitle;
 mod test_extractor;
 #[path = "unit/utils/validation.rs"]
 mod validation;
+#[path = "unit/yt_dlp_api.rs"]
+mod yt_dlp_api;

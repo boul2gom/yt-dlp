@@ -47,6 +47,14 @@ pub fn is_audio_extension(ext: &str) -> bool {
     )
 }
 
+/// Tests whether `output` is an audio file of another type than `format`.
+pub(crate) fn needs_conversion(output: &Path, format: &Format) -> bool {
+    output
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|ext| is_audio_extension(ext) && !ext.eq_ignore_ascii_case(format.download_info.ext.as_str()))
+}
+
 /// Builder for configuring and executing video downloads.
 ///
 /// Provides a fluent API for downloading videos with custom quality,
@@ -375,7 +383,7 @@ impl<'a> DownloadBuilder<'a> {
     }
 
     /// Downloads the sound, then copies or transcodes it into the requested file type.
-    async fn execute_audio_only(mut self) -> Result<PathBuf> {
+    pub(super) async fn execute_audio_only(mut self) -> Result<PathBuf> {
         let output = self.output_path();
         let clip = self.clip()?;
         let quality = self.audio_quality.unwrap_or(AudioQuality::Best);

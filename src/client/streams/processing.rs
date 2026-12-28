@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::Downloader;
-use crate::executor::Executor;
+use crate::executor::run_ffmpeg;
 #[cfg(cache)]
 use crate::metadata::MetadataManager;
 use crate::model::format::Format;
@@ -145,9 +145,7 @@ impl Downloader {
             "⚙️ Running ffmpeg to embed subtitles"
         );
 
-        let executor = Executor::new(self.libraries.ffmpeg.clone(), args, self.timeout);
-
-        executor.execute().await?;
+        run_ffmpeg(&self.libraries.ffmpeg, args, self.timeout).await?;
 
         tracing::info!(
             output_path = ?output_path,

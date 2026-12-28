@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use yt_dlp::utils::validation::{sanitize_filename, sanitize_path, validate_youtube_url};
 
 // ============================== validate_youtube_url ==============================
@@ -48,7 +50,7 @@ fn sanitize_path_simple() {
 #[test]
 fn sanitize_path_nested() {
     let result = sanitize_path("downloads/video.mp4").unwrap();
-    assert_eq!(result.to_str().unwrap(), "downloads/video.mp4");
+    assert_eq!(result, Path::new("downloads/video.mp4"));
 }
 
 #[test]
@@ -196,7 +198,7 @@ fn sanitize_path_multiple_traversals() {
 #[test]
 fn sanitize_path_deeply_nested_valid() {
     let result = sanitize_path("a/b/c/d/e/file.mp4").unwrap();
-    assert_eq!(result.to_str().unwrap(), "a/b/c/d/e/file.mp4");
+    assert_eq!(result, Path::new("a/b/c/d/e/file.mp4"));
 }
 
 #[test]

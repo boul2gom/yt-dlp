@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::client::download_builder::{DownloadBuilder, ratio_callback};
+use crate::client::download_builder::{DownloadBuilder, needs_conversion, ratio_callback};
 use crate::client::streams::pipeline::mux::temp_stream;
 use crate::client::streams::selection::VideoSelection;
 use crate::download::manager::EnqueueOptions;
@@ -78,6 +78,9 @@ impl<'a> DownloadBuilder<'a> {
             .select_audio_format(audio_quality, audio_codec)
             .ok_or_else(|| Self::format_not_available(self.video, FormatType::Audio))?;
 
+        if needs_conversion(&self.output, audio_format) {
+            return self.execute_audio_only().await;
+        }
         self.download_stream(audio_format).await
     }
 
