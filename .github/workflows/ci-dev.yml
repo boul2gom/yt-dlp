@@ -16,6 +16,8 @@ env:
   CLICOLOR: 1
   # Debug information makes the build slower and the caches bigger. A panic still prints its file and line.
   CARGO_PROFILE_DEV_DEBUG: 0
+  # Any warning of our code stops the build, on every platform. The dependencies are not concerned.
+  CARGO_BUILD_WARNINGS: deny
 
 # One cache per kind of compilation. Jobs that share a name must build the same thing with the same features, otherwise
 # all but one of them compile every dependency again on every run.
@@ -62,10 +64,15 @@ jobs:
         run: cargo +nightly fmt --all -- --check
 
   lint:
-    name: 🦀 Clippy & documentation
+    name: 🦀 Clippy on ${{ matrix.os }}
     needs: [plan]
     if: fromJSON(needs.plan.outputs.changed).rust == 'true'
-    runs-on: ubuntu-latest
+    # Clippy only reads the code of the platform it runs on.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: read
     steps:
@@ -82,6 +89,7 @@ jobs:
         run: cargo clippy --workspace --all-features --all-targets -- -D warnings
 
       - name: 📚 Check the links of the documentation
+        if: runner.os == 'Linux'
         run: cargo doc --workspace --all-features --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
