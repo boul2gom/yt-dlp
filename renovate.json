@@ -106,6 +106,13 @@
       "prBodyNotes": [
         "⚠️ **MAJOR UPDATE**: Carefully review the Release Notes and changelog below for potential *Breaking Changes* before merging."
       ]
+    },
+    {
+      "description": "Lock file maintenance has no single crate or version to name",
+      "matchUpdateTypes": ["lockFileMaintenance"],
+      "commitMessageAction": "refresh",
+      "commitMessageTopic": "Cargo.lock",
+      "commitMessageExtra": ""
     }
   ]
 }
