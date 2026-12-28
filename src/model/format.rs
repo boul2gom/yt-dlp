@@ -109,8 +109,7 @@ impl Format {
     /// The [`FormatType`] determined from the codec and manifest information.
     pub fn format_type(&self) -> FormatType {
         let is_file = matches!(self.protocol, Protocol::Http | Protocol::Https);
-        let is_segmented = self.protocol.is_hls() || self.protocol == Protocol::HttpDashSegments;
-        if is_segmented || (self.download_info.manifest_url.is_some() && !is_file) {
+        if self.protocol.is_segmented() || (self.download_info.manifest_url.is_some() && !is_file) {
             return FormatType::Manifest;
         }
 
@@ -149,6 +148,42 @@ impl Format {
         }
     }
 
+    /// Returns the headers to send with the requests to the URL of the format, cookies included.
+    ///
+    /// Only for that URL: the cookies must not reach the other servers that the stream may name, for
+    /// which [`Format::cookies`] keeps their scope.
+    pub fn request_headers(&self) -> HttpHeaders {
+        let mut headers = self.download_info.http_headers.clone();
+        let cookies = self.cookies();
+        let pairs: Vec<_> = cookies.iter().filter_map(|cookie| cookie.split("; ").next()).collect();
+        if !pairs.is_empty() {
+            headers.extra.insert("Cookie".to_string(), pairs.join("; "));
+        }
+        headers
+    }
+
+    /// Returns the cookies of the format, each one written as in a `Set-Cookie` header with the domain and
+    /// path it is meant for.
+    pub fn cookies(&self) -> Vec<String> {
+        let cookies = self.transfer_info.cookies.as_deref().unwrap_or_default();
+        let mut scoped: Vec<String> = Vec::new();
+        for part in cookies.split("; ") {
+            let (name, value) = part.split_once('=').unwrap_or((part, ""));
+            match name {
+                // Written as a number, unlike in a header, and the cookies were just given
+                "" | "Expires" | "Version" => {}
+                "Domain" | "Path" | "Secure" => {
+                    if let Some(cookie) = scoped.last_mut() {
+                        cookie.push_str("; ");
+                        cookie.push_str(part);
+                    }
+                }
+                _ => scoped.push(format!("{name}={}", unquote_cookie(value))),
+            }
+        }
+        scoped
+    }
+
     /// Returns the decrypted URL for this format.
     ///
     /// # Errors
@@ -173,6 +208,32 @@ impl fmt::Display for Format {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Format(id={}, format={:?})", self.format_id, self.format)
     }
+}
+
+/// Returns the value that the site gave: yt-dlp puts the ones with characters such as `=` between quotes,
+/// where `\"` is a quote and `\054` the character of octal code 54.
+fn unquote_cookie(value: &str) -> String {
+    let Some(quoted) = value.strip_prefix('"').and_then(|value| value.strip_suffix('"')) else {
+        return value.to_string();
+    };
+    let mut parts = quoted.split('\\');
+    let mut unquoted = parts.next().unwrap_or_default().to_string();
+    while let Some(part) = parts.next() {
+        let code = part.get(..3).and_then(|code| u8::from_str_radix(code, 8).ok());
+        match code {
+            Some(code) => {
+                unquoted.push(char::from(code));
+                unquoted.push_str(&part[3..]);
+            }
+            // An escaped backslash leaves an empty part, and what follows it is not escaped
+            None if part.is_empty() => {
+                unquoted.push('\\');
+                unquoted.push_str(parts.next().unwrap_or_default());
+            }
+            None => unquoted.push_str(part),
+        }
+    }
+    unquoted
 }
 
 /// Represents the codec information of a format.
@@ -408,6 +469,8 @@ pub struct TransferInfo {
     pub no_resume: Option<bool>,
     /// The browser to impersonate: `true` for any, a name such as 'chrome', or a list of names.
     pub impersonate: Option<serde_json::Value>,
+    /// The cookies that the URL requires, each one followed by its attributes.
+    pub cookies: Option<String>,
 }
 
 /// Represents the AES-128 decryption information of an HLS stream.
@@ -742,6 +805,11 @@ impl Protocol {
     /// Checks if the format is an HLS stream.
     pub fn is_hls(&self) -> bool {
         matches!(self, Protocol::M3U8Native | Protocol::M3U8)
+    }
+
+    /// Checks if the format is made of many small files, as HLS and DASH streams are.
+    pub fn is_segmented(&self) -> bool {
+        self.is_hls() || *self == Protocol::HttpDashSegments
     }
 }
 

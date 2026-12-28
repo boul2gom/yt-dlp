@@ -31,6 +31,8 @@ pub struct HttpClientConfig<'a> {
     pub timeout: Option<Duration>,
     pub user_agent: Option<String>,
     pub default_headers: Option<HeaderMap>,
+    /// Cookies, only sent to the servers they are meant for.
+    pub cookies: Option<Arc<reqwest::cookie::Jar>>,
     pub http2_adaptive_window: bool,
 }
 
@@ -95,6 +97,10 @@ pub fn build_http_client(config: HttpClientConfig) -> Result<Arc<Client>> {
 
     if let Some(headers) = config.default_headers {
         builder = builder.default_headers(headers);
+    }
+
+    if let Some(cookies) = config.cookies {
+        builder = builder.cookie_provider(cookies);
     }
 
     if let Some(proxy_config) = config.proxy {

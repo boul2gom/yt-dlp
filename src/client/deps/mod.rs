@@ -3,7 +3,7 @@
 use std::fmt;
 use std::fs::File;
 use std::io::{BufReader, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use derive_more::Constructor;
 use serde::Deserialize;
@@ -12,13 +12,16 @@ use sha2::{Digest, Sha256};
 use crate::client::deps::ffmpeg::FfmpegFetcher;
 use crate::client::deps::ytdlp::YoutubeFetcher;
 use crate::download::Fetcher;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::utils::fs;
 use crate::{ternary, utils};
 
 pub mod ffmpeg;
 pub mod github;
 pub mod ytdlp;
+
+/// Folder that the unpacked yt-dlp needs next to its executable.
+const INTERNAL_FOLDER: &str = "_internal";
 
 /// Installs required libraries.
 ///
@@ -133,10 +136,61 @@ impl LibraryInstaller {
         let path = self.destination.join(utils::find_executable(&name));
 
         let release = fetcher.fetch_release(auth_token).await?;
-        release.download(path.clone()).await?;
-        fs::set_executable(path.clone()).await?;
+        self.install_youtube_release(&release, &path).await?;
 
         Ok(path)
+    }
+
+    /// Installs a yt-dlp release at `path`.
+    ///
+    /// An archive holds the executable and the `_internal` folder it needs, which goes next to it.
+    ///
+    /// # Arguments
+    ///
+    /// * `release` - The archive or the single executable to install.
+    /// * `path` - The path of the executable.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the download fails or if the archive does not hold yt-dlp.
+    pub async fn install_youtube_release(&self, release: &WantedRelease, path: &Path) -> Result<()> {
+        let Some(name) = release.name.strip_suffix(".zip") else {
+            release.download(path).await?;
+            return fs::set_executable(path).await;
+        };
+
+        // In the same directory, for the files to only be renamed
+        let folder = tempfile_dir(&self.destination).await?;
+        let result = self.unpack_youtube(release, name, &folder, path).await;
+        let _ = tokio::fs::remove_dir_all(&folder).await;
+        result
+    }
+
+    async fn unpack_youtube(&self, release: &WantedRelease, name: &str, folder: &Path, path: &Path) -> Result<()> {
+        let archive = folder.join(&release.name);
+        release.download(&archive).await?;
+        fs::extract_zip(&archive, folder).await?;
+
+        // The archive of Windows is named after the platform, but not its executable
+        let names = [name.to_string(), utils::find_executable("yt-dlp")];
+        let executable = names.iter().map(|name| folder.join(name)).find(|file| file.is_file());
+        let internal = folder.join(INTERNAL_FOLDER);
+        let Some(executable) = executable.filter(|_| internal.is_dir()) else {
+            return Err(Error::BinaryNotFound {
+                binary: "yt-dlp".to_string(),
+                path: archive,
+            });
+        };
+
+        let destination = self.destination.join(INTERNAL_FOLDER);
+        if destination.exists() {
+            tokio::fs::remove_dir_all(&destination).await?;
+        }
+        tokio::fs::rename(internal, destination).await?;
+        // Last: yt-dlp is considered installed as soon as its executable exists
+        fs::set_executable(executable.clone()).await?;
+        tokio::fs::rename(executable, path).await?;
+        Ok(())
     }
 
     /// Install ffmpeg from static builds in the boul2gom/ffmpeg-builds repository.
@@ -190,7 +244,31 @@ impl LibraryInstaller {
     }
 }
 
+/// Creates an empty directory of a unique name in `parent`.
+async fn tempfile_dir(parent: &Path) -> Result<PathBuf> {
+    let path = fs::create_temp_path(&parent.join("yt-dlp"), "d");
+    tokio::fs::create_dir_all(&path)
+        .await
+        .map_err(|e| Error::io_with_path("creating the installation folder", &path, e))?;
+    Ok(path)
+}
+
 impl Libraries {
+    /// Checks if yt-dlp was installed from an archive, which it cannot update itself.
+    pub(crate) fn is_youtube_unpacked(&self) -> bool {
+        self.youtube
+            .parent()
+            .is_some_and(|parent| parent.join(INTERNAL_FOLDER).is_dir())
+    }
+
+    /// Replaces yt-dlp by its latest release.
+    pub(crate) async fn reinstall_youtube(&self) -> Result<()> {
+        let installer = LibraryInstaller::new(fs::try_parent(self.youtube.clone())?);
+        let name = fs::try_name(self.youtube.clone())?;
+        installer.install_youtube(Some(name)).await?;
+        Ok(())
+    }
+
     /// Install the required dependencies.
     pub async fn install_dependencies(&self) -> Result<Self> {
         tracing::info!(

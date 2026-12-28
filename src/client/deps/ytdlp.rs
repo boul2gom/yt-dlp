@@ -11,7 +11,7 @@ use crate::utils::platform::{Architecture, Platform};
 ///
 /// # Architecture
 ///
-/// Uses `GitHubFetcher` internally to find the correct `yt-dlp` binary asset (e.g., `yt-dlp_linux`, `yt-dlp.exe`)
+/// Uses `GitHubFetcher` internally to find the correct `yt-dlp` binary asset (e.g., `yt-dlp_linux.zip`, `yt-dlp_win.zip`)
 /// from the official or custom repository.
 #[derive(Debug)]
 pub struct YoutubeFetcher {
@@ -68,6 +68,9 @@ impl YoutubeFetcher {
 
     /// Select the correct asset from the release for the given platform and architecture.
     ///
+    /// The archives come first: the single executable unpacks itself again each time it starts, which takes
+    /// about ten seconds on macOS because the system checks the new files.
+    ///
     /// # Arguments
     ///
     /// * `release` - The GitHub release to select from
@@ -77,7 +80,7 @@ impl YoutubeFetcher {
     /// # Returns
     ///
     /// The matching asset, or None if no compatible binary is found
-    fn select_asset<'a>(
+    pub fn select_asset<'a>(
         release: &'a crate::client::deps::Release,
         platform: &Platform,
         architecture: &Architecture,
@@ -89,22 +92,21 @@ impl YoutubeFetcher {
             "⚙️ Selecting yt-dlp asset for platform"
         );
 
-        let base_name = "yt-dlp";
-        release.assets.iter().find(|asset| {
-            let name = &asset.name;
-            match (platform, architecture) {
-                (Platform::Windows, Architecture::X64) => name == &format!("{}.exe", base_name),
-                (Platform::Windows, Architecture::X86) => name == &format!("{}_x86.exe", base_name),
+        let (archive, executable) = match (platform, architecture) {
+            (Platform::Windows, Architecture::X64) => ("yt-dlp_win.zip", "yt-dlp.exe"),
+            (Platform::Windows, Architecture::X86) => ("yt-dlp_win_x86.zip", "yt-dlp_x86.exe"),
+            (Platform::Windows, Architecture::Aarch64) => ("yt-dlp_win_arm64.zip", "yt-dlp_arm64.exe"),
 
-                (Platform::Linux, Architecture::X64) => name == &format!("{}_linux", base_name),
-                (Platform::Linux, Architecture::Armv7l) => name == &format!("{}_linux_armv7l", base_name),
-                (Platform::Linux, Architecture::Aarch64) => name == &format!("{}_linux_aarch64", base_name),
+            (Platform::Linux, Architecture::X64) => ("yt-dlp_linux.zip", "yt-dlp_linux"),
+            (Platform::Linux, Architecture::Armv7l) => ("yt-dlp_linux_armv7l.zip", "yt-dlp_linux_armv7l"),
+            (Platform::Linux, Architecture::Aarch64) => ("yt-dlp_linux_aarch64.zip", "yt-dlp_linux_aarch64"),
 
-                (Platform::Mac, _) => name == &format!("{}_macos", base_name),
+            (Platform::Mac, _) => ("yt-dlp_macos.zip", "yt-dlp_macos"),
 
-                _ => false,
-            }
-        })
+            _ => return None,
+        };
+        let find = |name: &str| release.assets.iter().find(|asset| asset.name == name);
+        find(archive).or_else(|| find(executable))
     }
 }
 

@@ -54,7 +54,7 @@ pub struct RecordingConfig {
     pub video_id: String,
     /// Quality label (e.g. "1080p").
     pub quality: String,
-    /// Optional maximum recording duration.
+    /// Optional maximum duration of the recorded media.
     pub max_duration: Option<Duration>,
     /// Cancellation token for graceful stop.
     pub cancellation_token: CancellationToken,
@@ -71,7 +71,7 @@ pub struct LiveStreamConfig {
     pub video_id: String,
     /// Quality label (e.g. "1080p").
     pub quality: String,
-    /// Optional maximum streaming duration for this live fragment session.
+    /// Optional maximum duration of the media received.
     pub max_duration: Option<Duration>,
     /// Cancellation token for graceful stop.
     pub cancellation_token: CancellationToken,
@@ -87,7 +87,7 @@ pub struct RecordingResult {
     pub output_path: PathBuf,
     /// Total bytes written.
     pub total_bytes: u64,
-    /// Total recording duration.
+    /// Duration of the recorded media, or the time FFmpeg ran for the FFmpeg engine.
     pub total_duration: Duration,
     /// Number of HLS segments downloaded (0 for FFmpeg engine).
     pub segments_downloaded: u64,
@@ -153,12 +153,12 @@ impl<'a> LiveRecordingBuilder<'a> {
     ///
     /// * `downloader` - Reference to the downloader.
     /// * `video` - The video metadata (must be a live stream).
-    /// * `output_path` - Where to write the recorded stream.
+    /// * `output_path` - Where to write the recorded stream, relative to the output directory if not absolute.
     pub(crate) fn new(downloader: &'a Downloader, video: &'a Video, output_path: impl Into<PathBuf>) -> Self {
         Self {
             downloader,
             video,
-            output_path: output_path.into(),
+            output_path: downloader.output_dir.join(output_path.into()),
             method: RecordingMethod::Native,
             max_duration: None,
             format: None,
@@ -180,7 +180,8 @@ impl<'a> LiveRecordingBuilder<'a> {
     ///
     /// # Arguments
     ///
-    /// * `duration` - Maximum time to record before automatically stopping.
+    /// * `duration` - Longest media to record, to within one segment. A live playlist starts with the last
+    ///   seconds already broadcast, so a short recording ends sooner than `duration`.
     pub fn with_max_duration(mut self, duration: Duration) -> Self {
         self.max_duration = Some(duration);
         self
@@ -262,8 +263,10 @@ impl<'a> LiveRecordingBuilder<'a> {
                     event_bus: self.downloader.event_bus.clone(),
                 };
 
-                let recorder = FfmpegLiveRecorder::new(config, &self.downloader.libraries.ffmpeg)
-                    .with_input_args(self.downloader.ffmpeg_input_args(&resolved.http_headers));
+                let recorder = FfmpegLiveRecorder::new(config, &self.downloader.libraries.ffmpeg).with_input_args(
+                    self.downloader
+                        .ffmpeg_input_args(&resolved.http_headers, &resolved.cookies),
+                );
                 recorder.record().await
             }
         }
@@ -317,7 +320,8 @@ impl<'a> LiveStreamBuilder<'a> {
     ///
     /// # Arguments
     ///
-    /// * `duration` - Maximum time to stream before automatically stopping.
+    /// * `duration` - Longest media to receive, to within one segment. A live playlist starts with the last
+    ///   seconds already broadcast, so a short session ends sooner than `duration`.
     pub fn with_max_duration(mut self, duration: Duration) -> Self {
         self.max_duration = Some(duration);
         self
@@ -391,12 +395,22 @@ struct ResolvedLiveFormat {
     stream_url: String,
     quality: String,
     http_headers: HttpHeaders,
+    cookies: Vec<String>,
 }
 
 /// Builds a client with the downloader's proxy and the headers the site expects for this format.
 #[cfg(any(feature = "live-recording", feature = "live-streaming"))]
 fn build_live_client(downloader: &Downloader, format: &ResolvedLiveFormat) -> Result<Arc<reqwest::Client>> {
+    // A jar rather than a header: the segments may be on servers that must not receive the cookies
+    let cookies = reqwest::cookie::Jar::default();
+    if let Ok(url) = format.stream_url.parse() {
+        for cookie in &format.cookies {
+            cookies.add_cookie_str(cookie, &url);
+        }
+    }
+
     build_http_client(HttpClientConfig {
+        cookies: Some(Arc::new(cookies)),
         proxy: downloader.proxy.as_ref(),
         user_agent: downloader.user_agent.clone(),
         default_headers: Some(format.http_headers.to_header_map()),
@@ -451,6 +465,7 @@ fn resolve_live_format(video: &Video, format: Option<&Format>, mode: LiveMode) -
         stream_url,
         quality,
         http_headers: format.download_info.http_headers.clone(),
+        cookies: format.cookies(),
     })
 }
 

@@ -5,10 +5,15 @@ use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+
 use crate::error::{Error, Result};
 
 /// Number of stderr characters shown in the log when a command fails.
 const STDERR_PREVIEW_CHARS: usize = 100;
+
+/// Receives the lines printed by a command, as they come.
+type LineCallback<'a> = Box<dyn FnMut(&str) + Send + 'a>;
 
 /// Represents the output of a process.
 #[derive(Debug, Clone, PartialEq)]
@@ -49,7 +54,21 @@ pub async fn execute_command(
     args: &[String],
     timeout: Duration,
 ) -> Result<ProcessOutput> {
-    execute_command_internal(executable_path, args, timeout, None).await
+    execute_command_internal(executable_path, args, timeout, None, None).await
+}
+
+/// Executes a command and gives each line it prints to `on_line`, instead of returning them.
+///
+/// # Errors
+///
+/// Returns an error if the command fails, times out, or cannot be executed
+pub(crate) async fn execute_command_with_lines(
+    executable_path: impl Into<PathBuf>,
+    args: &[String],
+    timeout: Duration,
+    on_line: impl FnMut(&str) + Send,
+) -> Result<ProcessOutput> {
+    execute_command_internal(executable_path, args, timeout, None, Some(Box::new(on_line))).await
 }
 
 /// Executes a command and redirects stdout to a file.
@@ -70,7 +89,7 @@ pub async fn execute_command_to_file(
     timeout: Duration,
     output_path: impl Into<PathBuf>,
 ) -> Result<ProcessOutput> {
-    execute_command_internal(executable_path, args, timeout, Some(output_path.into())).await
+    execute_command_internal(executable_path, args, timeout, Some(output_path.into()), None).await
 }
 
 /// Internal command execution with optional file output
@@ -81,6 +100,7 @@ pub async fn execute_command_to_file(
 /// * `args` - Arguments to pass to the command
 /// * `timeout` - Maximum duration to wait for the process
 /// * `output_path` - Optional path to redirect stdout to a file
+/// * `on_line` - Optional receiver of the lines of stdout, which are then not kept
 ///
 /// # Returns
 ///
@@ -95,6 +115,7 @@ async fn execute_command_internal(
     args: &[String],
     timeout: Duration,
     output_path: Option<PathBuf>,
+    on_line: Option<LineCallback<'_>>,
 ) -> Result<ProcessOutput> {
     let executable_path: PathBuf = executable_path.into();
 
@@ -139,24 +160,8 @@ async fn execute_command_internal(
         "✅ Child process spawned"
     );
 
-    // Read streams asynchronously
-    let stdout_task = if output_path.is_none() {
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| Error::io("capture stdout", std::io::Error::other("stdout stream not available")))?;
-
-        Some(tokio::spawn(read_stream(stdout)))
-    } else {
-        None
-    };
-
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| Error::io("capture stderr", std::io::Error::other("stderr stream not available")))?;
-
-    let stderr_task = tokio::spawn(read_stream(stderr));
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
 
     tracing::debug!(
         executable = ?executable_path,
@@ -164,8 +169,10 @@ async fn execute_command_internal(
         "⚙️ Waiting for process to complete"
     );
 
-    // Wait for the process to finish with timeout
-    let exit_status = match tokio::time::timeout(timeout, child.wait()).await {
+    // Read here rather than in tasks: a dropped future closes the pipes, which also ends the
+    // children that the process started
+    let run = async { tokio::try_join!(child.wait(), read_stream(stdout, on_line), read_stream(stderr, None)) };
+    let (exit_status, stdout, stderr) = match tokio::time::timeout(timeout, run).await {
         Ok(result) => result?,
         Err(_) => {
             tracing::warn!(
@@ -202,26 +209,9 @@ async fn execute_command_internal(
         "⚙️ Process completed"
     );
 
-    // Read stderr stream
-    let stderr_result = match stderr_task.await {
-        Ok(Ok(buffer)) => buffer,
-        Ok(Err(e)) => return Err(Error::io("reading command stderr", e)),
-        Err(e) => return Err(Error::runtime("reading command stderr task", e)),
-    };
-
-    let stdout_result = if let Some(task) = stdout_task {
-        match task.await {
-            Ok(Ok(buffer)) => buffer,
-            Ok(Err(e)) => return Err(Error::io("reading command stdout", e)),
-            Err(e) => return Err(Error::runtime("reading command stdout task", e)),
-        }
-    } else {
-        Vec::new()
-    };
-
     // Convert the buffers to Strings (lossy to avoid errors on non-UTF8 output)
-    let stdout = String::from_utf8_lossy(&stdout_result).to_string();
-    let stderr = String::from_utf8_lossy(&stderr_result).to_string();
+    let stdout = String::from_utf8_lossy(&stdout).to_string();
+    let stderr = String::from_utf8_lossy(&stderr).to_string();
     let code = exit_status.code().unwrap_or(-1);
 
     tracing::debug!(
@@ -257,26 +247,35 @@ async fn execute_command_internal(
 }
 // LCOV_EXCL_STOP
 
-/// Helper function to read a stream into a buffer
+/// Reads a stream to its end.
 ///
 /// # Arguments
 ///
-/// * `stream` - An async readable stream (stdout or stderr)
-///
-/// # Returns
-///
-/// A vector of bytes containing all data read from the stream
+/// * `stream` - The stdout or stderr of a process, if it is piped
+/// * `on_line` - Receiver of the lines, which are then not returned
 ///
 /// # Errors
 ///
 /// Returns an IO error if reading fails
-async fn read_stream<R>(mut stream: R) -> std::io::Result<Vec<u8>>
+async fn read_stream<R>(stream: Option<R>, on_line: Option<LineCallback<'_>>) -> std::io::Result<Vec<u8>>
 where
-    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+    R: tokio::io::AsyncRead + Unpin,
 {
     let mut buffer = Vec::new();
-    let bytes_read = tokio::io::copy(&mut tokio::io::BufReader::new(&mut stream), &mut buffer).await?;
-
-    tracing::trace!(bytes_read, "Stream read completed");
+    let Some(stream) = stream else {
+        return Ok(buffer);
+    };
+    let mut reader = tokio::io::BufReader::new(stream);
+    match on_line {
+        None => {
+            reader.read_to_end(&mut buffer).await?;
+        }
+        Some(mut on_line) => {
+            while reader.read_until(b'\n', &mut buffer).await? > 0 {
+                on_line(String::from_utf8_lossy(&buffer).trim_end());
+                buffer.clear();
+            }
+        }
+    }
     Ok(buffer)
 }

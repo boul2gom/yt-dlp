@@ -26,7 +26,7 @@ pub use utils::{AllTraits, CommonTraits};
 pub use video::{FORMAT_URL_LIFETIME, Video};
 
 /// DRM status of a video or format
-#[derive(Debug, Default, Clone, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
 pub enum DrmStatus {
     Yes,
     #[default]
@@ -40,6 +40,17 @@ impl fmt::Display for DrmStatus {
             DrmStatus::Yes => f.write_str("Yes"),
             DrmStatus::No => f.write_str("No"),
             DrmStatus::Maybe => f.write_str("Maybe"),
+        }
+    }
+}
+
+/// Writes the status as yt-dlp does: a boolean, or `"maybe"`.
+impl Serialize for DrmStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            DrmStatus::Yes => serializer.serialize_bool(true),
+            DrmStatus::No => serializer.serialize_bool(false),
+            DrmStatus::Maybe => serializer.serialize_str("maybe"),
         }
     }
 }

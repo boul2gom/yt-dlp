@@ -10,15 +10,20 @@ use crate::download::HttpRangeFetcher;
 use crate::download::engine::partial::PartialRange;
 use crate::download::manager::EnqueueOptions;
 use crate::error::{Error, Result};
-use crate::executor::{FfmpegArgs, run_ffmpeg_with_tempfile};
+use crate::executor::{FfmpegArgs, run_ffmpeg, run_ffmpeg_with_tempfile};
 use crate::model::Video;
 use crate::model::format::{Extension, Format};
 use crate::model::selector::{AudioCodecPreference, AudioQuality, VideoCodecPreference, VideoQuality};
 use crate::utils::fs::{TempFileGuard, create_temp_path, try_extension};
+use crate::utils::try_path_str;
 use crate::{DownloadPriority, Downloader, utils};
 
 /// Initial probe size for container index parsing (512 KB).
 const PROBE_SIZE: u64 = 512 * 1024;
+/// A server silent for this long ends the download of an HLS clip.
+const HLS_STALL_TIMEOUT_MICROS: &str = "30000000";
+/// Limit of the download of an HLS clip, whose length depends on the clip.
+const HLS_CLIP_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
 
 /// Resolves a partial range to `(start, end)` in seconds.
 ///
@@ -104,9 +109,13 @@ impl Downloader {
         (start, end): (f64, f64),
         options: TransferOptions,
     ) -> Result<()> {
-        // shortcut: other containers lose their timestamps when cut, download them whole
         if format.protocol.is_hls() {
-            return Err(Error::invalid_partial_range("HLS stream"));
+            wait_until(options.available_at.max(format.available_at)).await;
+            return self.fetch_hls_clip(format, path, (start, end)).await;
+        }
+        // shortcut: other containers lose their timestamps when cut, download them whole
+        if format.protocol.is_segmented() {
+            return Err(Error::invalid_partial_range("stream made of many files"));
         }
         let is_mp4 = matches!(format.download_info.ext, Extension::Mp4 | Extension::M4A);
         if !is_mp4 && format.download_info.ext != Extension::Webm {
@@ -114,7 +123,7 @@ impl Downloader {
         }
 
         let url = format.url()?;
-        let headers = &format.download_info.http_headers;
+        let headers = format.request_headers();
         let available_at = options.available_at.max(format.available_at);
         wait_until(available_at).await;
 
@@ -140,7 +149,7 @@ impl Downloader {
         let request = EnqueueOptions {
             priority: options.priority,
             progress_callback: options.on_progress,
-            http_headers: Some(headers.clone()),
+            http_headers: Some(headers),
             range_constraint: Some((range.start, range.end.min(total.saturating_sub(1)))),
             available_at,
         };
@@ -149,6 +158,29 @@ impl Downloader {
         append_to_init(&init, content.path(), path)
             .await
             .map_err(|e| Error::io_with_path("writing partial stream", path, e))
+    }
+
+    /// Downloads the segments of an HLS stream around the given window, with their timestamps.
+    ///
+    /// The file is a Matroska one whatever its extension: it takes any codec and keeps the timestamps.
+    async fn fetch_hls_clip(&self, format: &Format, path: &Path, (start, end): (f64, f64)) -> Result<()> {
+        let args = FfmpegArgs::new()
+            .args(self.ffmpeg_input_args(&format.download_info.http_headers, &format.cookies()))
+            .args(["-rw_timeout", HLS_STALL_TIMEOUT_MICROS])
+            .args(["-copyts", "-start_at_zero"])
+            .args(["-ss", &format!("{start:.3}"), "-t", &format!("{:.3}", end - start)])
+            .input(format.url()?)
+            .args(["-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy", "-f", "matroska"])
+            .overwrite()
+            .output(try_path_str(path)?)
+            .build();
+        let output = run_ffmpeg(&self.libraries.ffmpeg, args, HLS_CLIP_TIMEOUT).await?;
+        // FFmpeg skips the segments it cannot read, and still succeeds
+        let mut errors = output.stderr.lines();
+        match errors.find(|line| line.contains("Failed to open segment")) {
+            Some(_) => Err(Error::invalid_partial_range("a segment could not be read")),
+            None => Ok(()),
+        }
     }
 
     /// Extracts the `clip` window of a local media file without re-encoding it.
@@ -176,7 +208,7 @@ async fn append_to_init(init: &[u8], content: &Path, path: &Path) -> std::io::Re
 }
 
 /// Waits until a Unix timestamp, if it is in the future.
-async fn wait_until(timestamp: Option<i64>) {
+pub(crate) async fn wait_until(timestamp: Option<i64>) {
     let remaining = timestamp.map_or(0, |timestamp| timestamp - utils::current_timestamp());
     if let Ok(seconds @ 1..) = u64::try_from(remaining) {
         tracing::info!(seconds, "⏳ Waiting before download as required by the site");

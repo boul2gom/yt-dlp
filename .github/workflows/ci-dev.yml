@@ -221,5 +221,10 @@ jobs:
           rm /tmp/ffmpeg.zip
           echo "/opt/ffmpeg" >> $GITHUB_PATH
 
+      - name: 🛠️ Install yt-dlp
+        run: |
+          curl -fsSL "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux" -o /opt/ffmpeg/yt-dlp
+          chmod +x /opt/ffmpeg/yt-dlp
+
       - name: 🚀 Run E2E tests
         run: cargo test --test e2e --all-features -- --test-threads=1

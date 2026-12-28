@@ -78,7 +78,7 @@ impl Downloader {
         let url = format.url()?;
 
         // Add to download queue
-        let headers = Some(format.download_info.http_headers.clone());
+        let headers = Some(format.request_headers());
         let download_id = self
             .download_manager
             .enqueue_with_all_options::<fn(u64, u64)>(url, output_path, priority, None, headers, format.available_at)
@@ -177,7 +177,7 @@ impl Downloader {
                 output_path,
                 Some(DownloadPriority::Normal),
                 Some(progress_callback),
-                Some(format.download_info.http_headers.clone()),
+                Some(format.request_headers()),
                 format.available_at,
             )
             .await;

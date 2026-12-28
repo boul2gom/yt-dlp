@@ -42,13 +42,13 @@ pub fn to_owned(vec: Vec<impl AsRef<str>>) -> Vec<String> {
 ///
 /// # Returns
 ///
-/// The platform-specific executable name (with .exe extension on Windows)
+/// The platform-specific executable name (with .exe extension on Windows, unless it already has it)
 pub fn find_executable(name: impl AsRef<str>) -> String {
     let platform = Platform::detect();
     let name_str = name.as_ref();
 
     match platform {
-        Platform::Windows => format!("{}.exe", name_str),
+        Platform::Windows if !name_str.ends_with(".exe") => format!("{}.exe", name_str),
         _ => name_str.to_string(),
     }
 }

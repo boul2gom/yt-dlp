@@ -57,7 +57,7 @@ impl FragmentSink for FileSink<'_> {
     fn progress_event(&self, stats: &LiveStats, bitrate_bps: f64) -> DownloadEvent {
         DownloadEvent::LiveRecordingProgress {
             video_id: self.recorder.core.video_id.clone(),
-            elapsed: stats.total_duration,
+            elapsed: stats.elapsed,
             bytes_written: stats.total_bytes,
             segments: stats.segments_downloaded,
             bitrate_bps,
@@ -149,7 +149,7 @@ impl LiveRecorder {
             video_id = self.core.video_id,
             total_bytes = stats.total_bytes,
             segments = stats.segments_downloaded,
-            duration = ?stats.total_duration,
+            duration = ?stats.media_duration,
             reason = reason,
             "✅ Live recording stopped"
         );
@@ -160,13 +160,13 @@ impl LiveRecorder {
                 reason: reason.to_string(),
                 output_path: self.output_path.clone(),
                 total_bytes: stats.total_bytes,
-                total_duration: stats.total_duration,
+                total_duration: stats.media_duration,
             });
 
         Ok(RecordingResult {
             output_path: self.output_path.clone(),
             total_bytes: stats.total_bytes,
-            total_duration: stats.total_duration,
+            total_duration: stats.media_duration,
             segments_downloaded: stats.segments_downloaded,
         })
     }

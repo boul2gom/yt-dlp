@@ -230,6 +230,21 @@ async fn stalled_server_does_not_prevent_the_duration_limit() {
     assert!(result.total_duration < Duration::from_secs(5));
 }
 
+/// The playlist of a live stream starts with what was already broadcast.
+#[tokio::test]
+async fn duration_limit_counts_the_media_and_not_the_time_spent() {
+    let names = ["0", "1", "2", "3", "4", "5", "6", "7"];
+    let server = serve(vec![playlist(0, &names, "")]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut recording = Recording::new(dir.path());
+    recording.max_duration = Some(Duration::from_secs(3));
+
+    let result = recording.run(live_url(&server)).await.expect("recording failed");
+
+    assert_eq!(recording.content(), "[0][1][2]");
+    assert_eq!(result.total_duration, Duration::from_secs(3));
+}
+
 #[tokio::test]
 async fn playlist_without_target_duration_is_not_polled_in_a_loop() {
     let without_target = "#EXTM3U\n#EXTINF:1.0,\n0\n".to_string();

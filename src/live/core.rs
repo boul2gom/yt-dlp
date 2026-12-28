@@ -78,7 +78,10 @@ pub(super) trait FragmentSink {
 #[derive(Debug, Clone, Default)]
 pub(super) struct LiveStats {
     pub(super) total_bytes: u64,
-    pub(super) total_duration: Duration,
+    /// Time since the session started.
+    pub(super) elapsed: Duration,
+    /// Duration of the media received.
+    pub(super) media_duration: Duration,
     pub(super) segments_downloaded: u64,
 }
 
@@ -146,7 +149,7 @@ impl LiveCore {
         if let Err(e) = sink.flush().await {
             outcome = outcome.and(Err(e));
         }
-        session.stats.total_duration = start.elapsed();
+        session.stats.elapsed = start.elapsed();
         (session.stats, outcome)
     }
 
@@ -232,11 +235,17 @@ impl LiveCore {
             session.consecutive_failures = 0;
             session.current_init.clone_from(&segment.init_url);
             let size = fragment.data.len() as u64;
+            let duration = fragment.duration;
             if !sink.write(fragment).await? {
                 return Ok(Some(StopReason::ConsumerGone));
             }
             session.stats.total_bytes += size;
             session.stats.segments_downloaded += 1;
+            session.stats.media_duration += duration;
+            // The playlist starts in the past: several segments come at once at first
+            if self.max_duration.is_some_and(|max| session.stats.media_duration >= max) {
+                return Ok(Some(StopReason::MaxDuration));
+            }
         }
 
         Ok(None)
@@ -303,8 +312,8 @@ impl LiveCore {
             return;
         }
         session.last_progress = Instant::now();
-        session.stats.total_duration = session.start.elapsed();
-        let bitrate_bps = session.stats.total_bytes as f64 * 8.0 / session.stats.total_duration.as_secs_f64();
+        session.stats.elapsed = session.start.elapsed();
+        let bitrate_bps = session.stats.total_bytes as f64 * 8.0 / session.stats.elapsed.as_secs_f64();
         self.event_bus
             .emit_if_subscribed(sink.progress_event(&session.stats, bitrate_bps));
     }

@@ -4,24 +4,32 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::Value;
+use tokio::io::AsyncWriteExt;
+
 use crate::Downloader;
 #[cfg(cache)]
 use crate::cache::DownloadCache;
+use crate::client::streams::pipeline::partial::wait_until;
 use crate::download::manager::{DownloadManager, EnqueueOptions};
 use crate::download::types::ProgressCallback;
 use crate::download::{DownloadPriority, DownloadStatus};
 use crate::error::{Error, Result};
-use crate::executor::{FfmpegArgs, run_ffmpeg};
+use crate::executor::{FfmpegArgs, execute_command_with_lines, run_ffmpeg_with_tempfile};
 use crate::model::format::{Extension, Format, HttpHeaders};
 #[cfg(cache)]
 use crate::utils;
-use crate::utils::fs::{TempFileGuard, create_temp_path};
+use crate::utils::fs::segments_folder;
 use crate::utils::try_path_str;
+use crate::utils::validation::sanitize_filename;
 
-/// A server silent for this long ends an HLS download.
-const HLS_STALL_TIMEOUT_MICROS: &str = "30000000";
-/// Limit of a whole HLS download, whose length depends on the video.
-const HLS_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
+/// A server silent for this long, in seconds, makes yt-dlp try the segment again.
+const SEGMENTS_STALL_SECS: &str = "30";
+/// Limit of the download of a whole HLS or DASH stream, whose length depends on the video.
+const SEGMENTS_TIMEOUT: Duration = Duration::from_secs(24 * 3600);
+/// What yt-dlp prints while it downloads, as read by [`parse_progress`].
+const PROGRESS_TEMPLATE: &str =
+    "download:progress %(progress.downloaded_bytes)s %(progress.total_bytes,progress.total_bytes_estimate)s";
 
 /// Options of a transfer, on top of the format to download.
 #[derive(Clone, Default)]
@@ -99,47 +107,101 @@ impl Downloader {
         }
     }
 
-    /// Downloads an HLS stream, made of many small files, into a single one.
-    // shortcut: FFmpeg reads one segment after the other, without progress nor resuming; use the segment
-    // downloads of the live engine if long HLS videos are too slow
-    async fn fetch_hls(&self, format: &Format, path: &Path) -> Result<()> {
+    /// Downloads an HLS or DASH stream, made of many small files, into a single one.
+    ///
+    /// yt-dlp downloads the files, several at a time, in a folder next to `path`. An interrupted download
+    /// leaves the folder there, and the next one to the same `path` resumes it.
+    // shortcut: these downloads do not go through the download manager, which neither limits nor announces
+    // them; give them a task there if its events are needed
+    async fn fetch_segments(
+        &self,
+        format: &Format,
+        path: &Path,
+        on_progress: Option<ProgressCallback>,
+        url: &str,
+    ) -> Result<()> {
+        let folder = segments_folder(path);
+        tokio::fs::create_dir_all(&folder)
+            .await
+            .map_err(|e| Error::io_with_path("creating the folder of the segments", &folder, e))?;
+
         let extension = match format.download_info.ext {
             Extension::None | Extension::Unknown => "mkv",
             extension => extension.as_str(),
         };
-        crate::utils::create_parent_dir(path).await?;
-        let mut file = TempFileGuard::new(create_temp_path(path, extension));
-
-        let args = FfmpegArgs::new()
-            .args(self.ffmpeg_input_args(&format.download_info.http_headers))
-            .args(["-rw_timeout", HLS_STALL_TIMEOUT_MICROS])
-            .input(format.url()?)
-            .args(["-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy"])
-            .overwrite()
-            .output(try_path_str(file.path())?)
-            .build();
-        let output = run_ffmpeg(&self.libraries.ffmpeg, args, HLS_TIMEOUT).await?;
-        // FFmpeg skips the segments it cannot read, and still succeeds
-        if let Some(error) = output
-            .stderr
-            .lines()
-            .find(|line| line.contains("Failed to open segment"))
-        {
-            return Err(Error::FormatIncompatible {
-                format_id: format.format_id.clone(),
-                reason: format!("incomplete HLS stream: {error}"),
-            });
-        }
-
-        tokio::fs::rename(file.path(), path)
+        // Another video or quality downloaded to the same path must not be resumed with these segments
+        let name = format!("{}-{}", format.video_id.as_deref().unwrap_or("video"), format.format_id);
+        let stream = folder.join(format!("{}.{extension}", sanitize_filename(&name)));
+        let info = folder.join("info.json");
+        write_private(&info, &segments_info(format, extension)?)
             .await
-            .map_err(|e| Error::io_with_path("moving HLS download", path, e))?;
-        file.disarm();
+            .map_err(|e| Error::io_with_path("writing the description of the stream", &info, e))?;
+
+        let args = self.segments_args(&info, &stream)?;
+        let on_line = |line: &str| {
+            if let (Some(callback), Some((downloaded, total))) = (&on_progress, parse_progress(line)) {
+                callback(downloaded, total);
+            }
+        };
+        let result = execute_command_with_lines(&self.libraries.youtube, &args, SEGMENTS_TIMEOUT, on_line).await;
+        let _ = tokio::fs::remove_file(&info).await;
+        result.map_err(|error| refused_status(error, url))?;
+
+        // The segments put end to end are not always a valid file of their type
+        let args = FfmpegArgs::new()
+            .input(try_path_str(&stream)?)
+            .args(["-map", "0:v:0?", "-map", "0:a:0?", "-c", "copy"]);
+        run_ffmpeg_with_tempfile(&self.libraries.ffmpeg, path, extension, args, SEGMENTS_TIMEOUT).await?;
+        if let Err(e) = tokio::fs::remove_dir_all(&folder).await {
+            tracing::warn!(folder = ?folder, error = %e, "Failed to delete the segments");
+        }
         Ok(())
     }
 
+    /// Returns the yt-dlp options that download the stream described by `info` to `stream`.
+    fn segments_args(&self, info: &Path, stream: &Path) -> Result<Vec<String>> {
+        let retries = self.download_manager.retry_attempts().to_string();
+        let parallel = self.download_manager.parallel_segments().max(1).to_string();
+        // yt-dlp reads the output path as a template
+        let output = try_path_str(stream)?.replace('%', "%%");
+        let args = [
+            "--ignore-config",
+            "--load-info-json",
+            try_path_str(info)?,
+            "--format",
+            "best*",
+            "--output",
+            &output,
+            "--ffmpeg-location",
+            try_path_str(&self.libraries.ffmpeg)?,
+            "--concurrent-fragments",
+            &parallel,
+            "--retries",
+            &retries,
+            "--fragment-retries",
+            &retries,
+            "--abort-on-unavailable-fragments",
+            "--socket-timeout",
+            SEGMENTS_STALL_SECS,
+            "--downloader",
+            "m3u8:native",
+            "--fixup",
+            "never",
+            "--newline",
+            "--progress-template",
+            PROGRESS_TEMPLATE,
+        ];
+        let mut args: Vec<String> = args.map(str::to_string).into();
+        if let Some(proxy) = &self.proxy {
+            args.extend(["--proxy".to_string(), proxy.to_ytdlp_arg()]);
+        }
+        Ok(args)
+    }
+
     /// Returns the FFmpeg options that reach a URL like the HTTP client does.
-    pub(crate) fn ffmpeg_input_args(&self, http_headers: &HttpHeaders) -> Vec<String> {
+    ///
+    /// The cookies have their own option: FFmpeg only sends them to the servers they are meant for.
+    pub(crate) fn ffmpeg_input_args(&self, http_headers: &HttpHeaders, cookies: &[String]) -> Vec<String> {
         let headers: String = http_headers
             .to_header_map()
             .iter()
@@ -149,6 +211,9 @@ impl Downloader {
         let mut args = Vec::new();
         if !headers.is_empty() {
             args.extend(["-headers".to_string(), headers]);
+        }
+        if !cookies.is_empty() {
+            args.extend(["-cookies".to_string(), cookies.join("\n")]);
         }
         if let Some(proxy) = &self.proxy {
             args.extend(["-http_proxy".to_string(), proxy.to_ytdlp_arg()]);
@@ -222,18 +287,80 @@ impl Downloader {
 
     /// Downloads a format from the URL it holds.
     async fn fetch_url(&self, format: &Format, path: &Path, options: TransferOptions) -> Result<()> {
-        if format.protocol.is_hls() {
-            self.fetch_hls(format, path).await
+        if format.protocol.is_segmented() {
+            wait_until(options.available_at.max(format.available_at)).await;
+            self.fetch_segments(format, path, options.on_progress, format.url()?)
+                .await
         } else {
             let request = EnqueueOptions {
                 priority: options.priority,
                 progress_callback: options.on_progress,
-                http_headers: Some(format.download_info.http_headers.clone()),
+                http_headers: Some(format.request_headers()),
                 range_constraint: None,
                 available_at: options.available_at.max(format.available_at),
             };
             self.transfer(format.url()?, path, request).await
         }
+    }
+}
+
+/// Writes a file that only the current user can read: it holds the cookies and signed URLs of the format.
+async fn write_private(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    // The permissions only apply to a new file
+    let _ = tokio::fs::remove_file(path).await;
+    let mut options = tokio::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(path).await?;
+    file.write_all(content).await?;
+    file.flush().await
+}
+
+/// Describes a format to yt-dlp, the way its own `--dump-json` does.
+fn segments_info(format: &Format, extension: &str) -> Result<Vec<u8>> {
+    let mut format = serde_json::to_value(format)?;
+    remove_empty(&mut format);
+    format["ext"] = extension.into();
+    let info = serde_json::json!({
+        "id": "stream", "title": "stream", "extractor": "stream", "extractor_key": "Generic", "formats": [format],
+    });
+    Ok(serde_json::to_vec(&info)?)
+}
+
+/// Removes what the site did not give: yt-dlp would send the empty headers.
+fn remove_empty(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            fields.retain(|_, field| !field.is_null() && field.as_str() != Some(""));
+            fields.values_mut().for_each(remove_empty);
+        }
+        Value::Array(items) => items.iter_mut().for_each(remove_empty),
+        _ => {}
+    }
+}
+
+/// Reads the downloaded and total bytes from a line printed with [`PROGRESS_TEMPLATE`].
+fn parse_progress(line: &str) -> Option<(u64, u64)> {
+    let (downloaded, total) = line.strip_prefix("progress ")?.split_once(' ')?;
+    // The estimated total is a decimal number
+    Some((downloaded.parse().ok()?, total.parse::<f64>().ok()? as u64))
+}
+
+/// Turns the error of yt-dlp into the HTTP status it mentions, if any.
+fn refused_status(error: Error, url: &str) -> Error {
+    let status = match &error {
+        Error::CommandFailed { stderr, .. } => stderr
+            .split_once("HTTP Error ")
+            .and_then(|(_, rest)| rest.get(..3)?.parse().ok()),
+        _ => None,
+    };
+    match status {
+        Some(status) => Error::UnexpectedStatus {
+            status,
+            url: url.to_string(),
+        },
+        None => error,
     }
 }
 

@@ -434,14 +434,14 @@ impl VideoSelection for Video {
 impl Video {
     /// Returns the formats of the given type that can be downloaded.
     ///
-    /// The files served directly come first: they are faster to download and can be resumed. The HLS
-    /// streams only complete them, when they are larger or the only ones.
+    /// The files served directly come first: they are faster to download. The HLS
+    /// and DASH streams only complete them, when they are larger or the only ones.
     fn candidates(&self, format_type: FormatType) -> Vec<&Format> {
         let has_image = |t: FormatType| t.is_video() || t.is_audio_and_video();
         let side = |format: &Format| smallest_side(format).unwrap_or(0);
         // A live stream never ends: it is recorded, not downloaded
         let is_live = self.is_live == Some(true);
-        let is_hls = |f: &Format| !is_live && f.protocol.is_hls() && f.has_drm != Some(DrmStatus::Yes);
+        let is_stream = |f: &Format| !is_live && f.protocol.is_segmented() && f.has_drm != Some(DrmStatus::Yes);
 
         let files = self.formats.iter().filter(|f| has_image(f.format_type()));
         let largest_file = files.map(side).max();
@@ -449,7 +449,7 @@ impl Video {
         let has_larger_stream = self
             .formats
             .iter()
-            .any(|f| is_hls(f) && has_image(f.content_type()) && is_larger(f));
+            .any(|f| is_stream(f) && has_image(f.content_type()) && is_larger(f));
         let has_audio_file = self.formats.iter().any(|f| f.format_type().is_audio());
         let needs_audio_stream = !has_audio_file && (largest_file.is_none() || has_larger_stream);
 
@@ -459,7 +459,7 @@ impl Video {
             } else {
                 is_larger(f)
             };
-            is_hls(f) && f.content_type() == format_type && is_missing
+            is_stream(f) && f.content_type() == format_type && is_missing
         };
         self.formats
             .iter()

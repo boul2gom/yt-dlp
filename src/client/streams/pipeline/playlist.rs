@@ -96,7 +96,7 @@ impl Downloader {
         // Check if the playlist is in the cache
         #[cfg(cache)]
         if let Some(cache) = &self.cache
-            && let Some(playlist) = cache.playlists.get(url_str).await?
+            && let Some(playlist) = cache.playlists.get(url_str).await.ok().flatten()
         {
             tracing::debug!(url = url_str, "🔍 Using cached playlist information");
             return Ok(playlist);

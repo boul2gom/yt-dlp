@@ -50,7 +50,7 @@ impl FragmentSink for ChannelSink {
     fn progress_event(&self, stats: &LiveStats, bitrate_bps: f64) -> DownloadEvent {
         DownloadEvent::LiveStreamProgress {
             video_id: self.video_id.clone(),
-            elapsed: stats.total_duration,
+            elapsed: stats.elapsed,
             bytes_received: stats.total_bytes,
             segments: stats.segments_downloaded,
             bitrate_bps,
@@ -136,7 +136,7 @@ async fn run_stream(core: LiveCore, first: hls::HlsPlaylist, sender: mpsc::Sende
                 video_id,
                 reason: reason.as_str().to_string(),
                 total_bytes: stats.total_bytes,
-                total_duration: stats.total_duration,
+                total_duration: stats.media_duration,
             });
         }
         Err(error) => {

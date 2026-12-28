@@ -228,3 +228,56 @@ fn format_serde_round_trip() {
     assert_eq!(format.codec_info, deserialized.codec_info);
     assert_eq!(format.video_resolution, deserialized.video_resolution);
 }
+
+/// yt-dlp is given back the formats that it must download itself.
+#[test]
+fn format_is_written_back_as_yt_dlp_gave_it() {
+    let given = serde_json::json!({
+        "format": "hls-720", "format_id": "hls-720", "protocol": "m3u8_native", "ext": "mp4", "has_drm": false,
+        "url": "https://example.com/a.m3u8", "manifest_url": "https://example.com/m.m3u8",
+        "vcodec": "avc1", "acodec": "mp4a.40.2", "height": 720, "width": 1280, "fps": 30.0, "tbr": 2149.28,
+        "container": "mp4_dash", "dynamic_range": "HDR10+", "video_ext": "mp4", "audio_ext": "none",
+        "http_headers": {"User-Agent": "a", "Referer": "b"}, "cookies": "c=d", "hls_aes": {"key": "0x1"},
+        "fragment_base_url": "https://example.com/", "fragments": [{"path": "a.m4s", "duration": 4.5}],
+        "extra_param_to_segment_url": "x=1", "preference": -1, "quality": 2.0, "available_at": 12,
+    });
+    let format: Format = serde_json::from_value(given.clone()).unwrap();
+    let written = serde_json::to_value(&format).unwrap();
+
+    for (name, value) in given.as_object().unwrap() {
+        if ["http_headers", "fragments", "hls_aes"].contains(&name.as_str()) {
+            continue; // Compared below: the missing values are written as empty ones
+        }
+        assert_eq!(&written[name], value, "{name}");
+    }
+    assert_eq!(written["http_headers"]["User-Agent"], "a");
+    assert_eq!(written["http_headers"]["Referer"], "b");
+    assert_eq!(written["hls_aes"]["key"], "0x1");
+    assert_eq!(written["fragments"][0]["path"], "a.m4s");
+    assert_eq!(written["fragments"][0]["duration"], 4.5);
+    for status in [serde_json::json!(true), serde_json::json!("maybe")] {
+        let drm: yt_dlp::model::DrmStatus = serde_json::from_value(status.clone()).unwrap();
+        assert_eq!(serde_json::to_value(drm).unwrap(), status);
+    }
+}
+
+#[test]
+fn cookies_of_a_format_are_sent_without_their_attributes() {
+    let video: serde_json::Value = serde_json::from_str(&fixtures::load_json_string("video.json")).unwrap();
+    let mut given: Format = serde_json::from_value(video["formats"][0].clone()).unwrap();
+    assert!(!given.request_headers().extra.contains_key("Cookie"));
+
+    let cookies = "id=a=b; Domain=.site.com; Path=/; Secure; Expires=1829574017; token=2; Domain=.site.com; Path=/";
+    given.transfer_info.cookies = Some(cookies.to_string());
+
+    assert_eq!(given.request_headers().extra["Cookie"], "id=a=b; token=2");
+    let scoped = [
+        "id=a=b; Domain=.site.com; Path=/; Secure",
+        "token=2; Domain=.site.com; Path=/",
+    ];
+    assert_eq!(given.cookies(), scoped);
+
+    // As yt-dlp quotes the values that hold special characters
+    given.transfer_info.cookies = Some(r#"a="x/y=="; Path=/; b="1\0542\"3\\054"; c=4"#.to_string());
+    assert_eq!(given.request_headers().extra["Cookie"], r#"a=x/y==; b=1,2"3\054; c=4"#);
+}

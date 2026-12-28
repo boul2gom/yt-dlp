@@ -32,7 +32,7 @@ async fn record_live_with_hls_fixture() {
 
     let result = downloader
         .record_live(&video, tmp.path().join("hls_recording.ts"))
-        .with_max_duration(Duration::from_secs(2))
+        .with_max_duration(Duration::from_secs(30))
         .execute()
         .await;
 

@@ -54,7 +54,8 @@ impl RedisVideoCache {
     pub async fn new(redis_url: impl Into<String>, ttl: Option<u64>) -> Result<Self> {
         let url = redis_url.into();
 
-        tracing::debug!(redis_url = url, "🔧 Connecting to Redis for video cache");
+        // The URL may hold a password
+        tracing::debug!("🔧 Connecting to Redis for video cache");
 
         let client = redis::Client::open(url.as_str()).map_err(|e| crate::error::Error::redis("connect", e))?;
 

@@ -1,7 +1,9 @@
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 use yt_dlp::client::deps::github::GitHubFetcher;
+use yt_dlp::client::deps::ytdlp::YoutubeFetcher;
 use yt_dlp::client::deps::{Asset, Libraries, LibraryInstaller, Release, WantedRelease};
+use yt_dlp::utils::platform::{Architecture, Platform};
 
 // ---------------------------------------------------------------------------
 // GitHubFetcher Display and construction
@@ -147,4 +149,103 @@ async fn wanted_release_download_checksum_mismatch_fails() {
     assert!(result.is_err(), "download with wrong checksum should fail");
     // File should be deleted on checksum mismatch
     assert!(!dest.exists(), "invalid file should be removed after checksum failure");
+}
+
+// ---------------------------------------------------------------------------
+// yt-dlp: choice and installation of the archives
+// ---------------------------------------------------------------------------
+
+#[test]
+fn youtube_archive_is_preferred_to_the_single_executable() {
+    let release = |names: &[&str]| Release {
+        tag_name: "1".to_string(),
+        assets: names
+            .iter()
+            .map(|name| Asset {
+                name: name.to_string(),
+                download_url: String::new(),
+                digest: None,
+            })
+            .collect(),
+    };
+    let chosen = |release: &Release, platform, architecture| {
+        YoutubeFetcher::select_asset(release, &platform, &architecture).map(|asset| asset.name.clone())
+    };
+    let official = release(&[
+        "yt-dlp.exe",
+        "yt-dlp_linux",
+        "yt-dlp_linux.zip",
+        "yt-dlp_linux_armv7l.zip",
+        "yt-dlp_macos",
+        "yt-dlp_macos.zip",
+        "yt-dlp_win.zip",
+    ]);
+
+    let mac = chosen(&official, Platform::Mac, Architecture::Aarch64);
+    assert_eq!(mac.as_deref(), Some("yt-dlp_macos.zip"));
+    let linux = chosen(&official, Platform::Linux, Architecture::X64);
+    assert_eq!(linux.as_deref(), Some("yt-dlp_linux.zip"));
+    let arm = chosen(&official, Platform::Linux, Architecture::Armv7l);
+    assert_eq!(arm.as_deref(), Some("yt-dlp_linux_armv7l.zip"));
+    let windows = chosen(&official, Platform::Windows, Architecture::X64);
+    assert_eq!(windows.as_deref(), Some("yt-dlp_win.zip"));
+
+    // A fork may only publish the executables
+    let fork = release(&["yt-dlp_macos"]);
+    let mac = chosen(&fork, Platform::Mac, Architecture::Aarch64);
+    assert_eq!(mac.as_deref(), Some("yt-dlp_macos"));
+}
+
+/// Serves an archive that holds `files`, whose content is `content`.
+async fn serve_archive(files: &[&str], content: &str) -> (MockServer, WantedRelease) {
+    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for file in files {
+        archive
+            .start_file(*file, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut archive, content.as_bytes()).unwrap();
+    }
+    let body = archive.finish().unwrap().into_inner();
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(body))
+        .mount(&server)
+        .await;
+    let release = WantedRelease {
+        name: "yt-dlp_macos.zip".to_string(),
+        url: server.uri(),
+        checksum: None,
+    };
+    (server, release)
+}
+
+#[tokio::test]
+async fn youtube_archive_is_installed_then_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let installer = LibraryInstaller::new(dir.path().to_path_buf());
+    let path = dir.path().join("yt-dlp");
+
+    let (_old_server, old) = serve_archive(&["yt-dlp_macos", "_internal/old"], "1").await;
+    installer.install_youtube_release(&old, &path).await.unwrap();
+    let (_new_server, new) = serve_archive(&["yt-dlp_macos", "_internal/new"], "2").await;
+    installer.install_youtube_release(&new, &path).await.unwrap();
+
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "2");
+    assert!(dir.path().join("_internal/new").exists());
+    assert!(!dir.path().join("_internal/old").exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_ne!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o111, 0);
+    }
+
+    // An archive without yt-dlp leaves the installed one alone
+    let (_bad_server, bad) = serve_archive(&["other"], "3").await;
+    assert!(installer.install_youtube_release(&bad, &path).await.is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "2");
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        2,
+        "only yt-dlp and its folder"
+    );
 }

@@ -517,10 +517,18 @@ impl std::ops::Deref for TempFileGuard {
 
 impl Drop for TempFileGuard {
     fn drop(&mut self) {
-        if self.active && self.path.exists() {
+        if self.active {
+            // With what an interrupted download leaves next to it, which no other one will resume
             let _ = std::fs::remove_file(&self.path);
+            let _ = std::fs::remove_file(format!("{}.parts", self.path.display()));
+            let _ = std::fs::remove_dir_all(segments_folder(&self.path));
         }
     }
+}
+
+/// Folder that holds the segments of an HLS or DASH stream until `path` is complete.
+pub(crate) fn segments_folder(path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.segments", path.display()))
 }
 
 /// Creates a unique temporary file path wrapped in a [`TempFileGuard`].

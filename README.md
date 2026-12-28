@@ -302,6 +302,10 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+> 💡 yt-dlp is installed as an executable and an `_internal` folder, which must stay next to each other. The single-file
+> version also works, but takes about ten seconds to start on macOS. To replace one that an older version of this
+> crate installed, delete it and install again.
+
 - 📦 Installing the [```yt-dlp```](https://github.com/yt-dlp/yt-dlp/) binary only:
 ```rust,no_run
 use yt_dlp::client::deps::LibraryInstaller;
@@ -2611,10 +2615,11 @@ While the examples focus on YouTube (the most common use case), the library work
 
 - **Video platforms**: YouTube, Vimeo, Dailymotion, Twitch
 - **Social media**: Instagram, TikTok, Twitter/X, Facebook
-- **Streaming services**: Netflix, Disney+, Crunchyroll (may require authentication)
-- **Music platforms**: Spotify, SoundCloud, Bandcamp
+- **Music platforms**: SoundCloud, Bandcamp
 - **News outlets**: CNN, BBC, Fox News
 - **And 1,800+ more...**
+
+Services whose videos are protected by DRM (Netflix, Disney+, Crunchyroll, Spotify...) are **not** supported by yt-dlp.
 
 For the complete list, see [yt-dlp's supported sites](https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md).
 

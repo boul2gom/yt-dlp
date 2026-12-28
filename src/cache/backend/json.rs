@@ -9,6 +9,18 @@ use super::{
     cached_copy_path, copy_to_cache, url_hash,
 };
 
+/// Returns the file name of the entry of a video or playlist.
+///
+/// The site chooses the identifier, which may not be a valid file name, or lead out of the cache.
+fn entry_name(id: &str) -> String {
+    let is_safe = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    if !id.is_empty() && id.chars().all(is_safe) {
+        format!("{id}.json")
+    } else {
+        format!("{}.id.json", url_hash(id))
+    }
+}
+
 /// An expired JSON cache entry found during a directory scan.
 struct ExpiredJsonEntry {
     /// Path to the JSON metadata file on disk.
@@ -104,7 +116,7 @@ impl JsonVideoCache {
             let _ = tokio::fs::remove_file(&index_path).await;
             return Ok(None);
         };
-        let file_path = self.cache_dir.join(format!("{}.json", id.trim()));
+        let file_path = self.cache_dir.join(entry_name(id.trim()));
         if !file_path.exists() {
             let _ = tokio::fs::remove_file(&index_path).await;
             return Ok(None);
@@ -201,7 +213,7 @@ impl VideoBackend for JsonVideoCache {
         );
         let id = video.id.clone();
         let cached = CachedVideo::new(url.clone(), &video)?;
-        let file_path = self.cache_dir.join(format!("{}.json", cached.id));
+        let file_path = self.cache_dir.join(entry_name(&cached.id));
         let content = serde_json::to_string(&cached)?;
         tokio::fs::write(file_path, content).await?;
 
@@ -258,7 +270,7 @@ impl VideoBackend for JsonVideoCache {
     async fn get_by_id(&self, id: &str) -> Result<CachedVideo> {
         tracing::debug!(video_id = id, cache_dir = ?self.cache_dir, "🔍 Looking up video by ID in JSON cache");
 
-        let file_path = self.cache_dir.join(format!("{}.json", id));
+        let file_path = self.cache_dir.join(entry_name(id));
         if file_path.exists() {
             let content = tokio::fs::read_to_string(file_path).await?;
             let cached: CachedVideo =
@@ -349,7 +361,7 @@ impl PlaylistBackend for JsonPlaylistCache {
     async fn get_by_id(&self, id: &str) -> Result<Option<Playlist>> {
         tracing::debug!(playlist_id = id, cache_dir = ?self.cache_dir, "🔍 Looking up playlist by ID in JSON cache");
 
-        let file_path = self.cache_dir.join(format!("{}.json", id));
+        let file_path = self.cache_dir.join(entry_name(id));
         if file_path.exists() {
             let content = tokio::fs::read_to_string(file_path).await?;
             let cached: CachedPlaylist = serde_json::from_str(&content)
@@ -373,7 +385,7 @@ impl PlaylistBackend for JsonPlaylistCache {
             "⚙️ Caching playlist to JSON backend"
         );
         let cached = CachedPlaylist::from((url, playlist));
-        let file_path = self.cache_dir.join(format!("{}.json", cached.id));
+        let file_path = self.cache_dir.join(entry_name(&cached.id));
         let content = serde_json::to_string(&cached)?;
         tokio::fs::write(file_path, content).await?;
         Ok(())

@@ -573,3 +573,20 @@ async fn subtitle_get_wrong_language_returns_none() {
         .expect("get_subtitle_by_language failed");
     assert!(result.is_none(), "wrong language should return None");
 }
+
+/// The site chooses the identifiers.
+#[tokio::test]
+async fn identifiers_cannot_lead_out_of_the_cache() {
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    let cache_dir = dir.path().join("a/cache");
+    let cache = JsonVideoCache::new(cache_dir.clone(), None).await.unwrap();
+    let mut video = crate::common::fixtures::load_video_fixture();
+    video.id = "../../escaped".to_string();
+    let url = "https://example.com/video";
+
+    cache.put(url.to_string(), video.clone()).await.expect("put failed");
+
+    assert!(!dir.path().join("a/escaped.json").exists() && !cache_dir.join("escaped.json").exists());
+    assert_eq!(cache.get(url).await.unwrap().unwrap().id, video.id);
+    assert_eq!(cache.get_by_id(&video.id).await.unwrap().id, video.id);
+}

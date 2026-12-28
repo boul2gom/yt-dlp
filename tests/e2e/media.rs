@@ -1,7 +1,8 @@
-//! Tests of the media pipeline with the real ffmpeg, on generated media.
+//! Tests of the media pipeline with the real ffmpeg and yt-dlp, on generated media.
 
 use std::path::Path;
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
@@ -516,7 +517,7 @@ impl Site {
                 .await;
         }
         self.formats.push(json!({
-            "format": "hls", "format_id": "hls", "ext": "mp4", "protocol": "m3u8_native",
+            "format": "hls", "format_id": "hls", "ext": "mp4", "protocol": "m3u8_native", "has_drm": false,
             "url": format!("{}/hls/list.m3u8", self.server.uri()),
             "manifest_url": format!("{}/hls/master.m3u8", self.server.uri()),
             "vcodec": "avc1", "acodec": "mp4a.40.2", "height": 240, "http_headers": {"Referer": "https://example.com"},
@@ -558,6 +559,196 @@ async fn hls_stream_with_a_missing_segment_is_an_error() {
 
     assert!(result.is_err(), "half of the video is missing");
     assert!(site.outputs().is_empty(), "{:?}", site.outputs());
+}
+
+#[tokio::test]
+async fn interrupted_hls_download_is_resumed_and_reports_its_progress() {
+    let mut site = Site::new().await;
+    site.offer_hls(2).await;
+    let output = site.dir.path().join("100%x.mp4");
+    let video = site.video();
+    let format = &video.formats[0];
+    let error = site.downloader.download_format_to_path(format, &output).await;
+    assert_eq!(error.unwrap_err().http_status(), Some(404));
+    assert!(!output.exists());
+
+    // The server has the missing segments again
+    site.server.reset().await;
+    site.formats.clear();
+    site.offer_hls(4).await;
+    site.downloader.download_format_to_path(format, &output).await.unwrap();
+
+    decode(&output);
+    assert!((duration(&output) - 40.0).abs() < 0.5, "{}", duration(&output));
+    let requests = site.server.received_requests().await.unwrap();
+    let is_asked = |name: &str| requests.iter().any(|request| request.url.path().ends_with(name));
+    assert!(
+        !is_asked("s0.ts") && is_asked("s3.ts"),
+        "the first segments were there already"
+    );
+    let left = std::fs::read_dir(site.dir.path()).unwrap().flatten();
+    assert!(
+        !left
+            .map(|entry| entry.path())
+            .any(|path| path.extension().is_some_and(|e| e == "segments"))
+    );
+
+    let progress = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&progress);
+    let download = site.downloader.download(&video, "y.mp4");
+    let download = download.with_progress(move |ratio| seen.lock().unwrap().push(ratio));
+    download.execute().await.unwrap();
+    let progress = progress.lock().unwrap();
+    assert!(
+        progress.iter().any(|ratio| (0.05..0.95).contains(ratio)),
+        "{progress:?}"
+    );
+}
+
+#[tokio::test]
+async fn hls_clip_does_not_need_the_whole_stream() {
+    let mut site = Site::new().await;
+    site.offer_hls(4).await;
+    // Only yt-dlp downloads whole streams
+    let libraries = Libraries::new("missing-yt-dlp".into(), "ffmpeg".into());
+    let output = site.dir.path().join("output");
+    let downloader = Downloader::builder(libraries, output).build().await.unwrap();
+
+    let range = PartialRange::time_range(27.0, 33.0).unwrap();
+    let clip = downloader
+        .download_video_partial(&site.video(), &range, "clip.mp4")
+        .await;
+
+    assert_clip(&clip.unwrap(), 6.0);
+}
+
+/// The segments of a stream may be on another server than the one that gave the cookies.
+#[tokio::test]
+async fn cookies_only_reach_the_server_they_are_meant_for() {
+    let mut site = Site::new().await;
+    site.offer_hls(4).await;
+    // The same server under two names: the playlist on 127.0.0.1, the segments on localhost
+    let other = site.server.uri().replace("127.0.0.1", "localhost");
+    let list = std::fs::read_to_string(site.dir.path().join("hls/list.m3u8")).unwrap();
+    let list = list.replace("\ns", &format!("\n{other}/hls/s"));
+    Mock::given(path("/cookies/list.m3u8"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_string(list))
+        .mount(&site.server)
+        .await;
+    let format = site.formats[0].as_object_mut().unwrap();
+    let url = format!("{}/cookies/list.m3u8", site.server.uri());
+    format.insert("url".to_string(), json!(url));
+    format.insert("cookies".to_string(), json!("secret=\"a=b\"; Domain=127.0.0.1; Path=/"));
+    let video = site.video();
+
+    // ffmpeg reads the clip, yt-dlp the whole stream
+    let range = PartialRange::time_range(27.0, 33.0).unwrap();
+    let clip = site.downloader.download_video_partial(&video, &range, "clip.mp4").await;
+    assert_clip(&clip.unwrap(), 6.0);
+    site.downloader.download_video(&video, "x.mp4").await.unwrap();
+    // The HTTP client records the live
+    #[cfg(feature = "live-recording")]
+    {
+        let mut live = video.clone();
+        live.is_live = Some(true);
+        live.live_status = Some("is_live".to_string());
+        site.downloader.record_live(&live, "live.ts").execute().await.unwrap();
+    }
+
+    let requests = site.server.received_requests().await.unwrap();
+    let cookie = |request: &wiremock::Request| request.headers.get("cookie").map(|c| c.to_str().unwrap().to_string());
+    let (lists, segments): (Vec<_>, Vec<_>) = requests.iter().partition(|r| r.url.path().ends_with(".m3u8"));
+    assert!(lists.len() >= if cfg!(feature = "live-recording") { 3 } else { 2 });
+    assert!(
+        lists.iter().all(|r| cookie(r).as_deref() == Some("secret=a=b")),
+        "{lists:?}"
+    );
+    assert!(!segments.is_empty() && segments.iter().all(|r| cookie(r).is_none()));
+}
+
+/// The description given to yt-dlp holds cookies and signed URLs.
+#[cfg(unix)]
+#[tokio::test]
+async fn description_given_to_yt_dlp_is_private_and_deleted() {
+    let mut site = Site::new().await;
+    site.offer_hls(4).await;
+    let dir = site.dir.path();
+    let body = format!(
+        "for a; do case $a in */info.json) ls -l \"$a\" > '{}/mode';; esac; done; exit 1",
+        dir.display()
+    );
+    let ytdlp = crate::common::binaries::script(dir, "yt-dlp", &body);
+    let libraries = Libraries::new(ytdlp, "ffmpeg".into());
+    let downloader = Downloader::builder(libraries, dir.join("output"))
+        .build()
+        .await
+        .unwrap();
+    let output = dir.join("x.mp4");
+
+    let result = downloader
+        .download_format_to_path(&site.video().formats[0], &output)
+        .await;
+
+    assert!(result.is_err());
+    let mode = std::fs::read_to_string(dir.join("mode")).unwrap();
+    assert!(mode.starts_with("-rw-------"), "{mode}");
+    assert!(!dir.join("x.mp4.segments/info.json").exists());
+}
+
+/// Offers the files of a DASH stream one by one, as yt-dlp gives them.
+async fn offer_dash(site: &mut Site, stream: usize, (vcodec, acodec): (&str, &str)) {
+    let folder = site.dir.path().join("dash");
+    let is_segment = |name: &String| name.contains(&format!("stream{stream}")) && name.ends_with(".m4s");
+    let names = std::fs::read_dir(folder.as_path()).unwrap().flatten();
+    let mut names: Vec<String> = names
+        .map(|file| file.file_name().into_string().unwrap())
+        .filter(is_segment)
+        .collect();
+    // The initialization segment comes first
+    names.sort_by_key(|name| (!name.starts_with("init"), name.clone()));
+    for name in &names {
+        Mock::given(path(format!("/dash/{name}")))
+            .respond_with(serve_ranges(std::fs::read(folder.join(name)).unwrap()))
+            .mount(&site.server)
+            .await;
+    }
+    let base = format!("{}/dash/", site.server.uri());
+    let fragments: Vec<Value> = names
+        .iter()
+        .map(|name| json!({"path": name, "duration": 10.0}))
+        .collect();
+    site.formats.push(json!({
+        "format": "dash", "format_id": format!("dash-{stream}"), "protocol": "http_dash_segments",
+        "ext": if vcodec == "none" { "m4a" } else { "mp4" }, "url": format!("{base}list.mpd"),
+        "manifest_url": format!("{base}list.mpd"), "fragment_base_url": base, "fragments": fragments,
+        "vcodec": vcodec, "acodec": acodec, "http_headers": {},
+        "height": if vcodec == "none" { Value::Null } else { json!(120) },
+    }));
+}
+
+#[tokio::test]
+async fn site_that_only_offers_dash_segments_is_downloaded() {
+    let mut site = Site::new().await;
+    let folder = site.dir.path().join("dash");
+    std::fs::create_dir_all(&folder).unwrap();
+    let (is_ok, log) = ffmpeg(&format!(
+        "-nostdin -v error {VIDEO} {AUDIO} -c:v libx264 -g 250 -c:a aac -f dash -seg_duration 10 {}/list.mpd",
+        folder.display()
+    ));
+    assert!(is_ok, "{log}");
+    offer_dash(&mut site, 0, ("avc1", "none")).await;
+    offer_dash(&mut site, 1, ("none", "mp4a.40.2")).await;
+    let video = site.video();
+
+    let file = site.downloader.download_video(&video, "x.mp4").await.unwrap();
+    decode(&file);
+    assert_eq!(codecs(&file), ["h264", "aac"]);
+    assert!((duration(&file) - 40.0).abs() < 0.5, "{}", duration(&file));
+    assert_eq!(site.outputs().len(), 1, "{:?}", site.outputs());
+
+    let range = PartialRange::time_range(17.0, 24.0).unwrap();
+    let clip = site.downloader.download_video_partial(&video, &range, "clip.mp4").await;
+    assert_clip(&clip.unwrap(), 7.0);
 }
 
 #[tokio::test]

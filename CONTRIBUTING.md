@@ -298,7 +298,7 @@ There are **no `#[cfg(test)]` modules** in `src/`. No tests live in `tests/commo
 |---------|---------|-------|
 | Unit | `cargo test --test unit --all-features` | Pure logic, no I/O, no network |
 | Integration | `cargo test --test integration --all-features` | wiremock servers, tempdir I/O, async flows |
-| E2E | `cargo test --test e2e --all-features -- --test-threads=1` | Full download pipeline with wiremock |
+| E2E | `cargo test --test e2e --all-features -- --test-threads=1` | Full download pipeline with wiremock, needs `ffmpeg` and `yt-dlp` in the `PATH` |
 | Doctests | `cargo test --doc --workspace` | Code examples in rustdoc |
 
 **Directory conventions** — test directories mirror `src/` module hierarchy:

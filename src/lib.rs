@@ -311,7 +311,7 @@ impl Downloader {
     /// # Arguments
     ///
     /// * `video` - The live stream video metadata.
-    /// * `output` - The output filename for the recording.
+    /// * `output` - The output filename for the recording, relative to the output directory if not absolute.
     /// # Examples
     ///
     /// ```rust,no_run
@@ -805,8 +805,15 @@ impl Downloader {
 
         let executor = Executor::new(self.libraries.youtube.clone(), utils::to_owned(args), self.timeout);
 
-        executor.execute().await?;
-        Ok(())
+        match executor.execute().await {
+            Ok(_) => Ok(()),
+            // It succeeds when it is up to date, and otherwise refuses to replace its own folder
+            Err(error) if self.libraries.is_youtube_unpacked() => {
+                tracing::info!(reason = %error, "🔄 Installing the latest yt-dlp");
+                self.libraries.reinstall_youtube().await
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Enables caching of video metadata.

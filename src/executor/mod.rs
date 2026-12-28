@@ -11,6 +11,7 @@ use std::time::Duration;
 
 pub(crate) use ffmpeg::run_ffmpeg;
 pub use ffmpeg::{FfmpegArgs, run_ffmpeg_with_tempfile};
+pub(crate) use process::execute_command_with_lines;
 pub use process::{ProcessOutput, execute_command};
 #[cfg(feature = "live-recording")]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
