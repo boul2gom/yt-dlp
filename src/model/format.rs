@@ -10,7 +10,7 @@ use reqwest::header::{self, HeaderMap, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 
 use crate::model::DrmStatus;
-use crate::model::utils::serde::json_none;
+use crate::model::utils::serde::{json_lenient, json_none};
 
 /// Represents an available format of a video.
 /// It can be audio, video, both of them, a manifest, or a storyboard.
@@ -47,6 +47,9 @@ pub struct Format {
     pub language_preference: Option<i64>,
     /// yt-dlp internal source preference score for this format.
     pub source_preference: Option<i64>,
+    /// yt-dlp internal preference score, which wins over all the others when it is set.
+    #[serde(default, deserialize_with = "json_lenient")]
+    pub preference: Option<i64>,
 
     /// All the codec-related information.
     #[serde(flatten)]
@@ -69,6 +72,12 @@ pub struct Format {
     /// All the rates-related information.
     #[serde(flatten)]
     pub rates_info: RatesInfo,
+    /// What the downloader of yt-dlp needs to know about unusual streams.
+    #[serde(flatten)]
+    pub transfer_info: TransferInfo,
+    /// The parameters of an RTMP stream.
+    #[serde(flatten)]
+    pub rtmp_info: RtmpInfo,
 
     /// The ID of the video this format belongs to.
     /// This field is not part of the yt-dlp output, but is added by the library
@@ -99,27 +108,44 @@ impl Format {
     ///
     /// The [`FormatType`] determined from the codec and manifest information.
     pub fn format_type(&self) -> FormatType {
-        if self.download_info.manifest_url.is_some() {
+        let is_file = matches!(self.protocol, Protocol::Http | Protocol::Https);
+        let is_segmented = self.protocol.is_hls() || self.protocol == Protocol::HttpDashSegments;
+        if is_segmented || (self.download_info.manifest_url.is_some() && !is_file) {
             return FormatType::Manifest;
         }
 
-        let audio = self.codec_info.audio_codec.is_some();
-        let video = self.codec_info.video_codec.is_some();
-
         if self.storyboard_info.fragments.is_some() {
             // A DASH stream is also made of fragments
-            return if audio || video {
+            let has_codec = self.codec_info.audio_codec.is_some() || self.codec_info.video_codec.is_some();
+            return if has_codec {
                 FormatType::Manifest
             } else {
                 FormatType::Storyboard
             };
         }
+        self.content_type()
+    }
 
-        match (audio, video) {
+    /// Gets what the format contains, even when it is served through a manifest.
+    ///
+    /// yt-dlp gives `video_ext` and `audio_ext` to the formats whose codecs the site does not tell.
+    ///
+    /// # Returns
+    ///
+    /// The [`FormatType`] determined from the codecs only.
+    pub fn content_type(&self) -> FormatType {
+        let codecs = &self.codec_info;
+        let is_given = |extension| !matches!(extension, Extension::None | Extension::Unknown);
+        let has_unknown_video = codecs.video_codec.is_none() && is_given(codecs.video_ext);
+
+        match (codecs.audio_codec.is_some(), codecs.video_codec.is_some()) {
             (true, true) => FormatType::AudioVideo,
-            (true, false) => FormatType::Audio,
             (false, true) => FormatType::Video,
-            _ => FormatType::Unknown,
+            // The file of an unknown video most likely has sound
+            _ if has_unknown_video => FormatType::AudioVideo,
+            (true, false) => FormatType::Audio,
+            (false, false) if is_given(codecs.audio_ext) => FormatType::Audio,
+            (false, false) => FormatType::Unknown,
         }
     }
 
@@ -186,7 +212,7 @@ impl fmt::Display for CodecInfo {
 }
 
 /// Represents the video resolution information of a format.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct VideoResolution {
     /// The width of the video.
     pub width: Option<u32>,
@@ -198,6 +224,9 @@ pub struct VideoResolution {
     pub fps: Option<OrderedFloat<f64>>,
     /// The aspect ratio of the video, e.g. '1.77' or '1.78' (corresponding to 16:9).
     pub aspect_ratio: Option<OrderedFloat<f64>>,
+    /// The width : height ratio of the pixels, when they are not square.
+    #[serde(default, deserialize_with = "json_lenient")]
+    pub stretched_ratio: Option<OrderedFloat<f64>>,
 }
 
 impl fmt::Display for VideoResolution {
@@ -327,13 +356,19 @@ impl fmt::Display for StoryboardInfo {
 }
 
 /// Represents a fragment of a storyboard.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Fragment {
     /// The URL of the fragment. Empty when the site only gives a path relative to the manifest.
     #[serde(default)]
     pub url: String,
+    /// The path of the fragment, relative to `fragment_base_url`.
+    #[serde(default, deserialize_with = "json_lenient")]
+    pub path: Option<String>,
     /// The duration of the fragment, in seconds. Missing for an initialization fragment.
     pub duration: Option<OrderedFloat<f64>>,
+    /// The size of the fragment, in bytes.
+    #[serde(default, deserialize_with = "json_lenient")]
+    pub filesize: Option<i64>,
 }
 
 impl fmt::Display for Fragment {
@@ -347,11 +382,86 @@ impl fmt::Display for Fragment {
     }
 }
 
+/// Represents what the downloader of yt-dlp needs to know about unusual streams.
+#[serde_with::apply(Option => #[serde(default, deserialize_with = "json_lenient")])]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TransferInfo {
+    /// The data to send in a POST request to the URL.
+    pub request_data: Option<String>,
+    /// The index of the stream in the manifest.
+    pub manifest_stream_number: Option<i64>,
+    /// The base URL of the fragments that only have a path.
+    pub fragment_base_url: Option<String>,
+    /// The content of the HLS media playlist, when the site gives it directly.
+    pub hls_media_playlist_data: Option<String>,
+    /// The AES-128 key that replaces the one of the HLS playlist.
+    pub hls_aes: Option<HlsAes>,
+    /// The query string to add to the URL of each fragment.
+    pub extra_param_to_segment_url: Option<String>,
+    /// The query string to add to the URL of the HLS key.
+    pub extra_param_to_key_url: Option<String>,
+    /// Whether a live stream can be downloaded from its start.
+    pub is_from_start: Option<bool>,
+    /// Whether the format merges several DASH periods.
+    pub is_dash_periods: Option<bool>,
+    /// Whether the server does not support resuming the download.
+    pub no_resume: Option<bool>,
+    /// The browser to impersonate: `true` for any, a name such as 'chrome', or a list of names.
+    pub impersonate: Option<serde_json::Value>,
+}
+
+/// Represents the AES-128 decryption information of an HLS stream.
+#[serde_with::apply(Option => #[serde(default, deserialize_with = "json_lenient")])]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct HlsAes {
+    /// The URI of the key.
+    pub uri: Option<String>,
+    /// The key, as hexadecimal. Replaces `uri`.
+    pub key: Option<String>,
+    /// The initialization vector, as hexadecimal.
+    pub iv: Option<String>,
+}
+
+/// Represents the parameters of an RTMP stream, as used by `rtmpdump`.
+#[serde_with::apply(Option => #[serde(default, deserialize_with = "json_lenient")])]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RtmpInfo {
+    /// The URL of the SWF player.
+    pub player_url: Option<String>,
+    /// The URL of the web page that holds the player.
+    pub page_url: Option<String>,
+    /// The name of the application to connect to on the server.
+    pub app: Option<String>,
+    /// The path that replaces the one read from the URL.
+    pub play_path: Option<String>,
+    /// The URL of the target stream, if it is not the one of the format.
+    pub tc_url: Option<String>,
+    /// The version of the Flash plugin that runs the player.
+    pub flash_version: Option<String>,
+    /// Whether the stream is live.
+    pub rtmp_live: Option<bool>,
+    /// The AMF data to add to the connection message: one text or a list.
+    pub rtmp_conn: Option<serde_json::Value>,
+    /// The protocol that replaces the one of the URL.
+    pub rtmp_protocol: Option<String>,
+    /// Whether to download at about the speed of the stream.
+    pub rtmp_real_time: Option<bool>,
+}
+
 /// Represents the options used by the downloader.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde_with::apply(Option => #[serde(default, deserialize_with = "json_lenient")])]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DownloaderOptions {
     /// The size of the HTTP chunk.
     pub http_chunk_size: Option<i64>,
+    /// The extra input arguments for ffmpeg.
+    pub ffmpeg_args: Option<Vec<String>>,
+    /// The extra output arguments for ffmpeg.
+    pub ffmpeg_args_out: Option<Vec<String>>,
+    /// The URL of the websocket (Niconico live only).
+    pub ws_url: Option<String>,
+    /// The best quality of the stream (Niconico live only).
+    pub max_quality: Option<String>,
 }
 
 impl fmt::Display for DownloaderOptions {
@@ -470,6 +580,15 @@ pub enum Extension {
     Ts,
     /// The FLV extension.
     Flv,
+    /// The Matroska extension.
+    Mkv,
+    /// The QuickTime extension.
+    Mov,
+    /// The Opus extension.
+    Opus,
+    /// The 3GP extension.
+    #[serde(rename = "3gp")]
+    ThreeGp,
 
     /// The MHTML extension.
     Mhtml,
@@ -503,6 +622,10 @@ impl Extension {
             Extension::Avi => "avi",
             Extension::Ts => "ts",
             Extension::Flv => "flv",
+            Extension::Mkv => "mkv",
+            Extension::Mov => "mov",
+            Extension::Opus => "opus",
+            Extension::ThreeGp => "3gp",
             Extension::Mhtml => "mhtml",
             Extension::None | Extension::Unknown => "bin",
         }
@@ -524,6 +647,10 @@ impl fmt::Display for Extension {
             Extension::Avi => f.write_str("Avi"),
             Extension::Ts => f.write_str("Ts"),
             Extension::Flv => f.write_str("Flv"),
+            Extension::Mkv => f.write_str("Mkv"),
+            Extension::Mov => f.write_str("Mov"),
+            Extension::Opus => f.write_str("Opus"),
+            Extension::ThreeGp => f.write_str("3gp"),
             Extension::Mhtml => f.write_str("Mhtml"),
             Extension::None => f.write_str("None"),
             Extension::Unknown => f.write_str("Unknown"),
@@ -590,11 +717,18 @@ impl fmt::Display for Container {
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Protocol {
-    /// The HTTP protocol, used for audio and video formats.
+    /// The HTTPS protocol, used for audio and video formats.
     Https,
-    /// The M3U8 protocol, used for manifest formats.
+    /// The HTTP protocol, used for audio and video formats.
+    Http,
+    /// The M3U8 (HLS) protocol, used for manifest formats.
     #[serde(rename = "m3u8_native")]
     M3U8Native,
+    /// The M3U8 (HLS) protocol, for the streams that yt-dlp leaves to FFmpeg.
+    #[serde(rename = "m3u8")]
+    M3U8,
+    /// The DASH protocol, used for the formats made of separate fragments.
+    HttpDashSegments,
     /// The MHTML protocol, used for storyboard formats.
     Mhtml,
 
@@ -604,11 +738,20 @@ pub enum Protocol {
     Unknown,
 }
 
+impl Protocol {
+    /// Checks if the format is an HLS stream.
+    pub fn is_hls(&self) -> bool {
+        matches!(self, Protocol::M3U8Native | Protocol::M3U8)
+    }
+}
+
 impl fmt::Display for Protocol {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Protocol::Https => f.write_str("Https"),
-            Protocol::M3U8Native => f.write_str("HLS"),
+            Protocol::Http => f.write_str("Http"),
+            Protocol::M3U8Native | Protocol::M3U8 => f.write_str("HLS"),
+            Protocol::HttpDashSegments => f.write_str("DASH"),
             Protocol::Mhtml => f.write_str("Mhtml"),
             Protocol::Unknown => f.write_str("Unknown"),
         }
@@ -620,8 +763,17 @@ impl fmt::Display for Protocol {
 pub enum DynamicRange {
     /// The SDR dynamic range.
     SDR,
-    /// The HDR dynamic range.
-    HDR,
+    /// The HDR10 dynamic range.
+    HDR10,
+    /// The HDR10+ dynamic range.
+    #[serde(rename = "HDR10+")]
+    HDR10Plus,
+    /// The HDR12 dynamic range.
+    HDR12,
+    /// The HLG dynamic range.
+    HLG,
+    /// The Dolby Vision dynamic range.
+    DV,
 
     /// An unknown dynamic range.
     #[default]
@@ -633,7 +785,11 @@ impl fmt::Display for DynamicRange {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             DynamicRange::SDR => f.write_str("SDR"),
-            DynamicRange::HDR => f.write_str("HDR"),
+            DynamicRange::HDR10 => f.write_str("HDR10"),
+            DynamicRange::HDR10Plus => f.write_str("HDR10+"),
+            DynamicRange::HDR12 => f.write_str("HDR12"),
+            DynamicRange::HLG => f.write_str("HLG"),
+            DynamicRange::DV => f.write_str("DV"),
             DynamicRange::Unknown => f.write_str("Unknown"),
         }
     }

@@ -27,6 +27,7 @@ fn make_video_format(id: &str, vcodec: &str, height: u32, fps: f64, vbr: f64, qu
         available_at: None,
         language_preference: None,
         source_preference: None,
+        preference: None,
         codec_info: CodecInfo {
             audio_codec: None,
             video_codec: Some(vcodec.to_string()),
@@ -41,6 +42,7 @@ fn make_video_format(id: &str, vcodec: &str, height: u32, fps: f64, vbr: f64, qu
             resolution: Some(format!("{}x{}", height * 16 / 9, height)),
             fps: Some(OrderedFloat(fps)),
             aspect_ratio: Some(OrderedFloat(16.0 / 9.0)),
+            ..Default::default()
         },
         download_info: DownloadInfo {
             url: Some(format!("https://example.com/{}.mp4", id)),
@@ -67,6 +69,8 @@ fn make_video_format(id: &str, vcodec: &str, height: u32, fps: f64, vbr: f64, qu
             audio_rate: None,
             total_rate: None,
         },
+        transfer_info: Default::default(),
+        rtmp_info: Default::default(),
         video_id: None,
     }
 }
@@ -83,6 +87,7 @@ fn make_audio_format(id: &str, acodec: &str, abr: f64, asr: i64, channels: i64, 
         available_at: None,
         language_preference: None,
         source_preference: None,
+        preference: None,
         codec_info: CodecInfo {
             audio_codec: Some(acodec.to_string()),
             video_codec: None,
@@ -97,6 +102,7 @@ fn make_audio_format(id: &str, acodec: &str, abr: f64, asr: i64, channels: i64, 
             resolution: Some("audio only".to_string()),
             fps: None,
             aspect_ratio: None,
+            ..Default::default()
         },
         download_info: DownloadInfo {
             url: Some(format!("https://example.com/{}.m4a", id)),
@@ -123,6 +129,8 @@ fn make_audio_format(id: &str, acodec: &str, abr: f64, asr: i64, channels: i64, 
             audio_rate: Some(OrderedFloat(abr)),
             total_rate: None,
         },
+        transfer_info: Default::default(),
+        rtmp_info: Default::default(),
         video_id: None,
     }
 }
@@ -625,6 +633,7 @@ fn storyboard_formats_returns_sorted() {
         fragments: Some(vec![yt_dlp::model::format::Fragment {
             url: "https://example.com/sb1".to_string(),
             duration: Some(OrderedFloat(10.0)),
+            ..Default::default()
         }]),
     };
     sb1.video_resolution.width = Some(160);
@@ -639,10 +648,12 @@ fn storyboard_formats_returns_sorted() {
             yt_dlp::model::format::Fragment {
                 url: "https://example.com/sb2a".to_string(),
                 duration: Some(OrderedFloat(5.0)),
+                ..Default::default()
             },
             yt_dlp::model::format::Fragment {
                 url: "https://example.com/sb2b".to_string(),
                 duration: Some(OrderedFloat(5.0)),
+                ..Default::default()
             },
         ]),
     };
@@ -673,6 +684,7 @@ fn select_storyboard_best() {
     sb1.storyboard_info.fragments = Some(vec![yt_dlp::model::format::Fragment {
         url: "https://example.com/sb1".to_string(),
         duration: Some(OrderedFloat(10.0)),
+        ..Default::default()
     }]);
     sb1.video_resolution = VideoResolution {
         width: Some(160),
@@ -680,6 +692,7 @@ fn select_storyboard_best() {
         resolution: None,
         fps: None,
         aspect_ratio: None,
+        ..Default::default()
     };
 
     let video = make_test_video(vec![sb1]);
@@ -694,6 +707,7 @@ fn select_storyboard_worst() {
     sb.storyboard_info.fragments = Some(vec![yt_dlp::model::format::Fragment {
         url: "https://example.com/sb1".to_string(),
         duration: Some(OrderedFloat(10.0)),
+        ..Default::default()
     }]);
     sb.video_resolution = VideoResolution {
         width: Some(160),
@@ -701,6 +715,7 @@ fn select_storyboard_worst() {
         resolution: None,
         fps: None,
         aspect_ratio: None,
+        ..Default::default()
     };
 
     let video = make_test_video(vec![sb]);
@@ -720,6 +735,7 @@ fn select_thumbnail_best() {
             height: Some(90),
             width: Some(120),
             resolution: Some("120x90".to_string()),
+            ..Default::default()
         },
         Thumbnail {
             url: "https://example.com/lg.jpg".to_string(),
@@ -728,6 +744,7 @@ fn select_thumbnail_best() {
             height: Some(720),
             width: Some(1280),
             resolution: Some("1280x720".to_string()),
+            ..Default::default()
         },
     ]);
 
@@ -745,6 +762,7 @@ fn select_thumbnail_worst() {
             height: Some(90),
             width: Some(120),
             resolution: Some("120x90".to_string()),
+            ..Default::default()
         },
         Thumbnail {
             url: "https://example.com/lg.jpg".to_string(),
@@ -753,6 +771,7 @@ fn select_thumbnail_worst() {
             height: Some(720),
             width: Some(1280),
             resolution: Some("1280x720".to_string()),
+            ..Default::default()
         },
     ]);
 
@@ -770,6 +789,7 @@ fn select_thumbnail_minimum_resolution() {
             height: Some(90),
             width: Some(120),
             resolution: Some("120x90".to_string()),
+            ..Default::default()
         },
         Thumbnail {
             url: "https://example.com/md.jpg".to_string(),
@@ -778,6 +798,7 @@ fn select_thumbnail_minimum_resolution() {
             height: Some(360),
             width: Some(480),
             resolution: Some("480x360".to_string()),
+            ..Default::default()
         },
         Thumbnail {
             url: "https://example.com/lg.jpg".to_string(),
@@ -786,6 +807,7 @@ fn select_thumbnail_minimum_resolution() {
             height: Some(720),
             width: Some(1280),
             resolution: Some("1280x720".to_string()),
+            ..Default::default()
         },
     ]);
 
@@ -938,4 +960,59 @@ fn combined_formats_are_selected_by_quality() {
     assert_eq!(select(VideoQuality::Best).format_id, "720");
     assert_eq!(select(VideoQuality::Worst).format_id, "360");
     assert_eq!(video.best_audio_video_format().unwrap().format_id, "720");
+}
+
+#[test]
+fn quality_presets_of_a_vertical_video_use_its_smallest_side() {
+    let vertical = |id: &str, width: u32, height: u32| {
+        let mut format = make_video_format(id, "vp9", height, 30.0, 1000.0, 1.0);
+        format.video_resolution.width = Some(width);
+        format
+    };
+    let video = make_test_video(vec![
+        vertical("480p", 608, 1080),
+        vertical("720p", 720, 1280),
+        vertical("1080p", 1080, 1920),
+    ]);
+    let selected = |quality| video.select_video_format(quality, VideoCodecPreference::Any).unwrap();
+
+    assert_eq!(selected(VideoQuality::High).format_id, "1080p");
+    assert_eq!(selected(VideoQuality::Medium).format_id, "720p");
+    assert_eq!(selected(VideoQuality::Low).format_id, "480p");
+    // An exact height stays a height
+    assert_eq!(selected(VideoQuality::CustomHeight(1280)).format_id, "720p");
+}
+
+#[test]
+fn hls_stream_is_only_chosen_when_no_file_is_as_large() {
+    let hls = |id: &str, height: u32| {
+        let mut format = make_video_format(id, "avc1", height, 60.0, 9000.0, 1.0);
+        format.protocol = Protocol::M3U8Native;
+        format.codec_info.audio_codec = Some("mp4a.40.2".to_string());
+        format
+    };
+    let file = |id: &str, height: u32| {
+        let mut format = make_video_format(id, "avc1", height, 30.0, 1000.0, 1.0);
+        format.codec_info.audio_codec = Some("mp4a.40.2".to_string());
+        format
+    };
+    let best = |video: &Video| {
+        video
+            .select_combined_format(VideoQuality::Best, VideoCodecPreference::Any)
+            .map(|format| format.format_id.clone())
+    };
+
+    let mut video = make_test_video(vec![hls("hls-720", 720), hls("hls-1080", 1080), file("file-720", 720)]);
+    assert_eq!(best(&video).as_deref(), Some("hls-1080"));
+    let medium = video.select_combined_format(VideoQuality::Medium, VideoCodecPreference::Any);
+    assert_eq!(medium.unwrap().format_id, "file-720");
+
+    video.formats.push(file("file-1080", 1080));
+    assert_eq!(best(&video).as_deref(), Some("file-1080"));
+
+    // A live stream never ends
+    let mut live = make_test_video(vec![hls("hls-1080", 1080)]);
+    assert!(best(&live).is_some());
+    live.is_live = Some(true);
+    assert_eq!(best(&live), None);
 }

@@ -142,7 +142,11 @@ fn protocol_display() {
 #[test]
 fn dynamic_range_display() {
     assert_eq!(format!("{}", DynamicRange::SDR), "SDR");
-    assert_eq!(format!("{}", DynamicRange::HDR), "HDR");
+    for name in ["HDR10", "HDR10+", "HDR12", "HLG", "DV"] {
+        // The names yt-dlp gives
+        let range: DynamicRange = serde_json::from_value(name.into()).unwrap();
+        assert_eq!(range.to_string(), name);
+    }
     assert_eq!(format!("{}", DynamicRange::Unknown), "Unknown");
 }
 

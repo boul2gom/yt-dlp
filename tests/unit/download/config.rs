@@ -58,7 +58,7 @@ fn manager_config_default() {
     let config = ManagerConfig::default();
     assert_eq!(config.speed_profile, SpeedProfile::Balanced);
     assert_eq!(config.max_concurrent_downloads, 4);
-    assert_eq!(config.retry_attempts, 3);
+    assert_eq!(config.retry_attempts, 5);
 }
 
 #[test]

@@ -178,6 +178,22 @@ fn extract_basic_metadata_from_fixture() {
 }
 
 #[test]
+fn extract_basic_metadata_prefers_the_music_details_to_the_channel() {
+    let mut video = crate::common::fixtures::load_video_fixture();
+    video.channel = Some("Label Records".to_string());
+    video.music_info.artists = vec!["Alice".to_string(), "Bob".to_string()];
+    video.music_info.album = Some("First Album".to_string());
+    video.music_info.genres = vec!["Jazz".to_string()];
+
+    let metadata = MetadataManager::extract_basic_metadata(&video);
+    let value = |key: &str| metadata.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+    assert_eq!(value("artist"), Some("Alice, Bob"));
+    assert_eq!(value("album_artist"), Some("Alice, Bob"));
+    assert_eq!(value("album"), Some("First Album"));
+    assert_eq!(value("genre"), Some("Jazz"));
+}
+
+#[test]
 fn extract_basic_metadata_no_channel() {
     let json = r#"{
         "id": "test_123",

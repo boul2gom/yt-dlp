@@ -24,7 +24,7 @@ use crate::utils::retry::{RetryPolicy, is_http_error_retryable};
 // Download configuration constants
 const DEFAULT_PARALLEL_SEGMENTS: usize = 4;
 const DEFAULT_SEGMENT_SIZE: usize = 5 * 1024 * 1024; // 5 MB
-const DEFAULT_RETRY_ATTEMPTS: usize = 3;
+const DEFAULT_RETRY_ATTEMPTS: usize = 5;
 
 /// The fetcher is responsible for downloading data from a URL.
 /// This optimized implementation uses parallel downloads, download resumption,

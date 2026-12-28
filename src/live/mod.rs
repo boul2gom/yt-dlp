@@ -40,7 +40,7 @@ use crate::error::{Error, Result};
 #[cfg(feature = "live-recording")]
 use crate::events::types::RecordingMethod;
 use crate::model::Video;
-use crate::model::format::{Format, HttpHeaders, Protocol};
+use crate::model::format::{Format, HttpHeaders};
 use crate::utils::http::{HttpClientConfig, build_http_client};
 
 /// Common configuration shared across live recording engines.
@@ -263,7 +263,7 @@ impl<'a> LiveRecordingBuilder<'a> {
                 };
 
                 let recorder = FfmpegLiveRecorder::new(config, &self.downloader.libraries.ffmpeg)
-                    .with_input_args(ffmpeg_input_args(self.downloader, &resolved.http_headers));
+                    .with_input_args(self.downloader.ffmpeg_input_args(&resolved.http_headers));
                 recorder.record().await
             }
         }
@@ -404,25 +404,6 @@ fn build_live_client(downloader: &Downloader, format: &ResolvedLiveFormat) -> Re
     })
 }
 
-/// Returns the FFmpeg options equivalent to [`build_live_client`].
-#[cfg(feature = "live-recording")]
-fn ffmpeg_input_args(downloader: &Downloader, http_headers: &HttpHeaders) -> Vec<String> {
-    let headers: String = http_headers
-        .to_header_map()
-        .iter()
-        .filter_map(|(name, value)| Some(format!("{name}: {}\r\n", value.to_str().ok()?)))
-        .collect();
-
-    let mut args = Vec::new();
-    if !headers.is_empty() {
-        args.extend(["-headers".to_string(), headers]);
-    }
-    if let Some(proxy) = &downloader.proxy {
-        args.extend(["-http_proxy".to_string(), proxy.to_ytdlp_arg()]);
-    }
-    args
-}
-
 #[cfg(any(feature = "live-recording", feature = "live-streaming"))]
 #[derive(Debug, Clone, Copy)]
 enum LiveMode {
@@ -449,7 +430,7 @@ fn resolve_live_format(video: &Video, format: Option<&Format>, mode: LiveMode) -
     let live_formats = video.live_formats();
     let format = match format {
         Some(f) => {
-            if f.protocol != Protocol::M3U8Native {
+            if !f.protocol.is_hls() {
                 return Err(live_format_error(video, mode, "format is not an HLS manifest"));
             }
             f

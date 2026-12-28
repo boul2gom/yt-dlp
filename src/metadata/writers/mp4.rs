@@ -15,7 +15,7 @@ use crate::model::format::Format;
 impl MetadataManager {
     /// Add metadata to an M4A/MP4 file using mp4ameta.
     ///
-    /// M4A/MP4 metadata includes: Title, artist, album, genre (from tags), release year
+    /// M4A/MP4 metadata includes: Title, artist, album, genre (or tags), release year
     /// For MP4 files with video, technical metadata is also included.
     ///
     /// # Arguments

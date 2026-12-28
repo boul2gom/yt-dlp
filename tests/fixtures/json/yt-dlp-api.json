@@ -407,6 +407,7 @@
     "formats": [
       "abr",
       "acodec",
+      "app",
       "aspect_ratio",
       "asr",
       "audio_channels",
@@ -419,6 +420,7 @@
       "extra_param_to_segment_url",
       "filesize",
       "filesize_approx",
+      "flash_version",
       "format",
       "format_id",
       "format_note",
@@ -438,18 +440,45 @@
       "manifest_stream_number",
       "manifest_url",
       "no_resume",
+      "page_url",
+      "play_path",
+      "player_url",
       "preference",
       "protocol",
       "quality",
       "request_data",
       "resolution",
+      "rtmp_conn",
+      "rtmp_live",
+      "rtmp_protocol",
+      "rtmp_real_time",
       "source_preference",
       "stretched_ratio",
       "tbr",
+      "tc_url",
       "url",
       "vbr",
       "vcodec",
       "width"
+    ],
+    "formats.downloader_options": [
+      "ffmpeg_args",
+      "ffmpeg_args_out",
+      "http_chunk_size",
+      "max_quality",
+      "ws",
+      "ws_url"
+    ],
+    "formats.fragments": [
+      "duration",
+      "filesize",
+      "path",
+      "url"
+    ],
+    "formats.hls_aes": [
+      "iv",
+      "key",
+      "uri"
     ],
     "heatmap": [
       "end_time",

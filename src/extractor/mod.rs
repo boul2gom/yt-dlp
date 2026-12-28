@@ -138,6 +138,9 @@ pub trait ExtractorBase: VideoExtractor {
     /// Fetch and parse video metadata.
     async fn fetch_video_metadata(&self, url: &str) -> Result<Video> {
         let mut args = self.build_base_args();
+        // The link of a video often names a playlist too (`&list=...`), sometimes an endless one.
+        // Two videos are enough to know that the URL is not the one of a video.
+        args.extend(["--no-playlist".to_string(), "--playlist-end=2".to_string()]);
         push_url(&mut args, url);
         execute_and_parse_video(self.executable_path(), &args, self.timeout()).await
     }
@@ -232,6 +235,7 @@ use std::time::Duration;
 pub use detector::detect_extractor_type;
 pub use generic::Generic;
 pub(crate) use impl_extractor_config;
+use serde_json::Value;
 pub use youtube::Youtube;
 
 use crate::executor::Executor;
@@ -286,9 +290,11 @@ where
 ///
 /// # Errors
 ///
-/// Returns an error if execution fails, JSON parsing fails, or the operation times out
+/// Returns an error if execution fails, JSON parsing fails, the operation times out,
+/// or the URL holds several videos
 pub async fn execute_and_parse_video(executable_path: PathBuf, args: &[String], timeout: Duration) -> Result<Video> {
-    let mut video: Video = execute_and_parse(executable_path, args, timeout, "video").await?;
+    let json = execute_and_parse(executable_path, args, timeout, "video").await?;
+    let mut video = single_video(json, args.last().map_or("", String::as_str))?;
 
     tracing::debug!(
         video_id = %video.id,
@@ -304,6 +310,25 @@ pub async fn execute_and_parse_video(executable_path: PathBuf, args: &[String], 
     tracing::debug!(video_id = %video.id, "⚙️ Set video_id on all formats");
 
     Ok(video)
+}
+
+/// Reads the video of a yt-dlp answer, which some sites wrap in a playlist of one item.
+fn single_video(mut json: Value, url: &str) -> Result<Video> {
+    if let Some(entries) = json.get_mut("entries").map(Value::take) {
+        let count = entries.as_array().map_or(0, Vec::len);
+        if count != 1 {
+            let reason = match count {
+                0 => "it holds no video",
+                _ => "it holds several videos, use `fetch_playlist_infos`",
+            };
+            return Err(crate::error::Error::video_fetch(url, reason));
+        }
+        // Only given once, next to the entries
+        let version = json["_version"].take();
+        json = entries[0].clone();
+        json["_version"] = version;
+    }
+    Ok(serde_json::from_value(json)?)
 }
 
 /// Helper to execute the extractor command and parse the output as a Playlist.

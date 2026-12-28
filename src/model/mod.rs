@@ -20,7 +20,7 @@ pub use selector::{
 };
 pub use types::chapter::{ChapterList, ChapterValidation};
 // Re-export types for convenience
-pub use types::{caption, chapter, heatmap, playlist, thumbnail};
+pub use types::{caption, chapter, comment, heatmap, playlist, thumbnail};
 // Re-export utility traits
 pub use utils::{AllTraits, CommonTraits};
 pub use video::{FORMAT_URL_LIFETIME, Video};

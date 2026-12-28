@@ -846,10 +846,19 @@ impl From<reqwest::Error> for Error {
 
         Self::Http {
             url,
-            context: "HTTP request".to_string(),
+            context: root_cause(&err),
             source: err,
         }
     }
+}
+
+/// The message of the deepest error, such as "connection reset by peer".
+fn root_cause(error: &dyn std::error::Error) -> String {
+    let mut cause = error;
+    while let Some(source) = cause.source() {
+        cause = source;
+    }
+    cause.to_string()
 }
 
 impl From<serde_json::Error> for Error {

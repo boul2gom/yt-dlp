@@ -105,6 +105,9 @@ impl Downloader {
         options: TransferOptions,
     ) -> Result<()> {
         // shortcut: other containers lose their timestamps when cut, download them whole
+        if format.protocol.is_hls() {
+            return Err(Error::invalid_partial_range("HLS stream"));
+        }
         let is_mp4 = matches!(format.download_info.ext, Extension::Mp4 | Extension::M4A);
         if !is_mp4 && format.download_info.ext != Extension::Webm {
             return Err(Error::invalid_partial_range("container without timestamps"));

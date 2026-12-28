@@ -11,12 +11,11 @@ use serde_with::{DefaultOnNull, VecSkipError, serde_as};
 
 use crate::model::caption::{AutomaticCaption, Subtitle};
 use crate::model::chapter::Chapter;
-#[cfg(any(feature = "live-recording", feature = "live-streaming"))]
-use crate::model::format::Protocol;
+use crate::model::comment::Comment;
 use crate::model::format::{Format, FormatType};
 use crate::model::heatmap::Heatmap;
 use crate::model::thumbnail::Thumbnail;
-use crate::model::utils::serde::{LogSkipped, json_integer};
+use crate::model::utils::serde::{LogSkipped, json_lenient};
 
 /// CDN lifetime for YouTube format stream URLs after their `available_at` timestamp.
 /// YouTube URLs typically expire approximately 6 hours after being fetched.
@@ -27,12 +26,19 @@ use super::DrmStatus;
 
 /// Represents a YouTube video, the output of 'yt-dlp'.
 #[serde_as]
+#[serde_with::apply(Option => #[serde(default, deserialize_with = "json_lenient")])]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Video {
     /// The ID of the video.
     pub id: String,
     /// The title of the video.
     pub title: String,
+    /// The title before yt-dlp replaces an empty one.
+    pub fulltitle: Option<String>,
+    /// A secondary title of the video.
+    pub alt_title: Option<String>,
+    /// An alternative identifier of the video, not necessarily unique.
+    pub display_id: Option<String>,
     /// The thumbnail URL of the video, usually the highest quality.
     pub thumbnail: Option<String>,
     /// The description of the video.
@@ -40,17 +46,33 @@ pub struct Video {
     /// If the video is public, unlisted, or private.
     pub availability: Option<String>,
     /// The upload date of the video.
-    #[serde(rename = "timestamp", default, deserialize_with = "json_integer")]
+    #[serde(rename = "timestamp")]
     pub upload_date: Option<i64>,
+    /// The upload day in UTC (YYYYMMDD). Some sites give it without the exact time of `upload_date`.
+    #[serde(rename = "upload_date")]
+    pub upload_day: Option<String>,
+    /// Unix timestamp of the last modification of the video.
+    pub modified_timestamp: Option<i64>,
+    /// The day of the last modification in UTC (YYYYMMDD).
+    pub modified_date: Option<String>,
     /// The duration of the video in seconds.
     pub duration: Option<f64>,
     /// The duration of the video as a human-readable string, e.g. '41:21'.
     pub duration_string: Option<String>,
     /// The canonical webpage URL of the video.
     pub webpage_url: Option<String>,
+    /// The last part of the path of `webpage_url`, e.g. 'watch'.
+    pub webpage_url_basename: Option<String>,
+    /// The domain of `webpage_url`, e.g. 'youtube.com'.
+    pub webpage_url_domain: Option<String>,
+    /// The URL given to yt-dlp.
+    pub original_url: Option<String>,
+    /// Whether the URL is the one of a media file (generic extractor only).
+    pub direct: Option<bool>,
+    /// Unix timestamp of when yt-dlp fetched the video.
+    pub epoch: Option<i64>,
     /// Timestamp (Unix seconds) when the video media streams become available for download.
     /// YouTube pre-roll ad restrictions delay stream availability until this time.
-    #[serde(default)]
     pub available_at: Option<i64>,
     /// The primary language of the video, e.g. 'fr' or 'en'.
     pub language: Option<String>,
@@ -61,11 +83,11 @@ pub struct Video {
     /// Whether the video was originally a live stream.
     pub was_live: Option<bool>,
     /// Unix timestamp of a scheduled premiere or live start time.
-    #[serde(default, deserialize_with = "json_integer")]
     pub release_timestamp: Option<i64>,
+    /// The release day in UTC (YYYYMMDD).
+    pub release_date: Option<String>,
     /// Release year, if different from the upload year.
     pub release_year: Option<i64>,
-    #[cfg(any(feature = "live-recording", feature = "live-streaming"))]
     /// The number of concurrent viewers (live streams only).
     pub concurrent_view_count: Option<i64>,
 
@@ -73,8 +95,19 @@ pub struct Video {
     pub view_count: Option<i64>,
     /// The number of likes the video has. None, when the author has hidden it.
     pub like_count: Option<i64>,
+    /// The number of dislikes the video has.
+    pub dislike_count: Option<i64>,
+    /// The number of reposts of the video.
+    pub repost_count: Option<i64>,
+    /// The number of times the video was saved or bookmarked.
+    pub save_count: Option<i64>,
+    /// The average rating given by users. The scale depends on the site.
+    pub average_rating: Option<f64>,
     /// The number of comments the video has. None, when the author has disabled comments.
     pub comment_count: Option<i64>,
+    /// The comments of the video. Empty unless yt-dlp runs with `--write-comments`.
+    #[serde(default, deserialize_with = "json_lenient")]
+    pub comments: Vec<Comment>,
 
     /// The channel display name.
     pub channel: Option<String>,
@@ -93,6 +126,25 @@ pub struct Video {
     pub uploader_url: Option<String>,
     /// Whether the channel has a verified badge.
     pub channel_is_verified: Option<bool>,
+    /// The creators of the video.
+    #[serde(default, deserialize_with = "json_lenient")]
+    pub creators: Vec<String>,
+    /// The cast of the video.
+    #[serde(default, deserialize_with = "json_lenient")]
+    pub cast: Vec<String>,
+    /// The license of the video.
+    pub license: Option<String>,
+    /// Where the video was filmed.
+    pub location: Option<String>,
+
+    /// The start time asked for in the URL, in seconds.
+    pub start_time: Option<f64>,
+    /// The end time asked for in the URL, in seconds.
+    pub end_time: Option<f64>,
+    /// The start time of the part to cut from the original video, in seconds.
+    pub section_start: Option<f64>,
+    /// The end time of the part to cut from the original video, in seconds.
+    pub section_end: Option<f64>,
 
     /// The available formats of the video.
     #[serde(default)]
@@ -115,7 +167,6 @@ pub struct Video {
     #[serde_as(deserialize_as = "DefaultOnNull")]
     pub chapters: Vec<Chapter>,
     /// The heatmap data for the video (most replayed segments).
-    #[serde(default)]
     pub heatmap: Option<Heatmap>,
 
     /// The tags of the video.
@@ -148,9 +199,73 @@ pub struct Video {
     /// The extractor information.
     #[serde(flatten)]
     pub extractor_info: ExtractorInfo,
+    /// The details of the track, when the video is music.
+    #[serde(flatten)]
+    pub music_info: MusicInfo,
+    /// The details of the episode, when the video is part of a series, a podcast or a course.
+    #[serde(flatten)]
+    pub series_info: SeriesInfo,
     /// The version of 'yt-dlp' used to fetch the video.
     #[serde(rename = "_version")]
     pub version: Version,
+}
+
+/// Represents the music information of a video.
+#[serde_with::apply(Option => #[serde(default, deserialize_with = "json_lenient")])]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MusicInfo {
+    /// The title of the track.
+    pub track: Option<String>,
+    /// The number of the track within its album or disc.
+    pub track_number: Option<i64>,
+    /// The ID of the track.
+    pub track_id: Option<String>,
+    /// The artists of the track.
+    #[serde(default, deserialize_with = "json_lenient")]
+    pub artists: Vec<String>,
+    /// The composers of the piece.
+    #[serde(default, deserialize_with = "json_lenient")]
+    pub composers: Vec<String>,
+    /// The genres of the track.
+    #[serde(default, deserialize_with = "json_lenient")]
+    pub genres: Vec<String>,
+    /// The title of the album.
+    pub album: Option<String>,
+    /// The type of the album, e.g. 'Demo' or 'Compilation'.
+    pub album_type: Option<String>,
+    /// The artists of the album.
+    #[serde(default, deserialize_with = "json_lenient")]
+    pub album_artists: Vec<String>,
+    /// The number of the disc the track belongs to.
+    pub disc_number: Option<i64>,
+}
+
+/// Represents the place of a video in a series, a podcast or a course.
+#[serde_with::apply(Option => #[serde(default, deserialize_with = "json_lenient")])]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SeriesInfo {
+    /// The title of the series or programme.
+    pub series: Option<String>,
+    /// The ID of the series or programme.
+    pub series_id: Option<String>,
+    /// The title of the season.
+    pub season: Option<String>,
+    /// The number of the season.
+    pub season_number: Option<i64>,
+    /// The ID of the season.
+    pub season_id: Option<String>,
+    /// The title of the episode.
+    pub episode: Option<String>,
+    /// The number of the episode within its season.
+    pub episode_number: Option<i64>,
+    /// The ID of the episode.
+    pub episode_id: Option<String>,
+    /// The title of the chapter the video belongs to.
+    pub chapter: Option<String>,
+    /// The number of the chapter the video belongs to.
+    pub chapter_number: Option<i64>,
+    /// The ID of the chapter the video belongs to.
+    pub chapter_id: Option<String>,
 }
 
 /// Represents the extractor information.
@@ -430,11 +545,7 @@ impl Video {
     /// A vector of references to HLS formats, sorted by total bitrate (ascending).
     #[cfg(any(feature = "live-recording", feature = "live-streaming"))]
     pub fn live_formats(&self) -> Vec<&Format> {
-        let mut formats: Vec<&Format> = self
-            .formats
-            .iter()
-            .filter(|f| f.protocol == Protocol::M3U8Native)
-            .collect();
+        let mut formats: Vec<&Format> = self.formats.iter().filter(|f| f.protocol.is_hls()).collect();
         formats.sort_by(|a, b| {
             a.rates_info
                 .total_rate

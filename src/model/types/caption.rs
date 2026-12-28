@@ -5,16 +5,27 @@ use std::hash::{Hash, Hasher};
 
 use serde::{Deserialize, Serialize};
 
+use crate::model::format::HttpHeaders;
+use crate::model::utils::serde::json_lenient;
+
 /// Represents an automatic caption of a YouTube video.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde_with::apply(Option => #[serde(default, deserialize_with = "json_lenient")])]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AutomaticCaption {
     /// The extension of the caption file.
     #[serde(rename = "ext")]
     pub extension: Extension,
-    /// The URL of the caption file.
+    /// The URL of the caption file. Empty when the site gives `data` instead.
+    #[serde(default)]
     pub url: String,
     /// The language of the caption file, e.g. 'English'.
     pub name: Option<String>,
+    /// The content of the file, when the site gives it instead of a URL.
+    pub data: Option<String>,
+    /// The HTTP headers needed to download the file.
+    pub http_headers: Option<HttpHeaders>,
+    /// The browser to impersonate: `true` for any, a name such as 'chrome', or a list of names.
+    pub impersonate: Option<serde_json::Value>,
 }
 
 /// The available extensions for automatic caption files.
@@ -106,14 +117,16 @@ impl Hash for Extension {
 }
 
 /// Represents a subtitle (user-uploaded or automatic caption) for a video.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde_with::apply(Option => #[serde(default, deserialize_with = "json_lenient")])]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Subtitle {
     /// The language code of the subtitle (e.g., 'en', 'fr', 'es').
     pub language_code: Option<String>,
     /// The full language name (e.g., 'English', 'French', 'Spanish').
     #[serde(rename = "name")]
     pub language_name: Option<String>,
-    /// The URL of the subtitle file.
+    /// The URL of the subtitle file. Empty when the site gives `data` instead.
+    #[serde(default)]
     pub url: String,
     /// The file extension/format of the subtitle.
     #[serde(rename = "ext")]
@@ -121,6 +134,12 @@ pub struct Subtitle {
     /// Whether this is an automatically generated subtitle.
     #[serde(default)]
     pub is_automatic: bool,
+    /// The content of the file, when the site gives it instead of a URL.
+    pub data: Option<String>,
+    /// The HTTP headers needed to download the file.
+    pub http_headers: Option<HttpHeaders>,
+    /// The browser to impersonate: `true` for any, a name such as 'chrome', or a list of names.
+    pub impersonate: Option<serde_json::Value>,
 }
 
 impl Subtitle {
@@ -141,6 +160,9 @@ impl Subtitle {
             url: caption.url.clone(),
             extension: caption.extension.clone(),
             is_automatic: true,
+            data: caption.data.clone(),
+            http_headers: caption.http_headers.clone(),
+            impersonate: caption.impersonate.clone(),
         }
     }
 

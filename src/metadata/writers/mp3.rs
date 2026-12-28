@@ -18,7 +18,7 @@ use crate::model::format::Format;
 impl MetadataManager {
     /// Add metadata to an MP3 file using ID3 tags.
     ///
-    /// MP3 metadata includes: Title, artist, album, genre (from tags), release year
+    /// MP3 metadata includes: Title, artist, album, genre (or tags), release year
     ///
     /// # Arguments
     ///

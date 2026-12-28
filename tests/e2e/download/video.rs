@@ -79,14 +79,18 @@ async fn download_video_with_priority_selects_combined_format() {
     );
 }
 
-/// The reel fixture has no combined audio+video format, so `best_audio_video_format()`
+/// Without a format that holds both audio and video, `best_audio_video_format()`
 /// fails with `FormatNotAvailable`; this tests error handling.
 #[tokio::test]
 async fn download_reel_with_priority_no_combined_format() {
     let server = helpers::setup_e2e_server().await;
     let tmp = fixtures::temp_test_dir();
     let downloader = helpers::build_e2e_downloader(&server.uri(), tmp.path()).await;
-    let reel = helpers::load_e2e_reel(&server.uri());
+    let mut reel = helpers::load_e2e_reel(&server.uri());
+    // The site does not tell the codecs of this one, which is the complete file
+    let complete = reel.best_audio_video_format().unwrap().format_id.clone();
+    assert_eq!(complete, "1");
+    reel.formats.retain(|format| format.format_id != complete);
 
     let result = downloader.download_video_with_priority(&reel, "output.mp4", None).await;
 
@@ -293,4 +297,24 @@ async fn download_video_with_quality_fails_without_ffmpeg() {
         result.is_err(),
         "download_video_with_quality should fail without ffmpeg"
     );
+}
+
+/// The message of a network failure tells what happened, not only that a request failed.
+#[tokio::test]
+async fn network_failure_names_its_cause() {
+    let tmp = fixtures::temp_test_dir();
+    // Nothing listens on this port once the listener is dropped
+    let address = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let fetcher = yt_dlp::download::Fetcher::new(format!("http://{address}/x"), None, None).unwrap();
+
+    let error = fetcher
+        .with_retry_attempts(1)
+        .fetch_asset(tmp.path().join("x"))
+        .await
+        .unwrap_err();
+
+    assert!(error.to_string().to_lowercase().contains("refused"), "{error}");
 }

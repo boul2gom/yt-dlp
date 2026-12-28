@@ -493,3 +493,146 @@ async fn tagging_a_file_that_is_not_mp3_leaves_it_intact() {
     assert!(result.is_err());
     decode(&file);
 }
+
+impl Site {
+    /// Offers an HLS stream of four segments, and serves only the first ones.
+    async fn offer_hls(&mut self, served_segments: usize) {
+        let folder = self.dir.path().join("hls");
+        std::fs::create_dir_all(&folder).unwrap();
+        let args = format!(
+            "-nostdin -v error {VIDEO} {AUDIO} -c:v libx264 -g 250 -keyint_min 250 -sc_threshold 0 -c:a aac \
+             -f hls -hls_time 10 -hls_list_size 0 -hls_segment_filename {0}/s%d.ts {0}/list.m3u8",
+            folder.display()
+        );
+        let (is_ok, log) = ffmpeg(&args);
+        assert!(is_ok, "generating HLS: {log}");
+
+        let segments = (0..served_segments).map(|index| format!("s{index}.ts"));
+        for name in segments.chain(["list.m3u8".to_string()]) {
+            Mock::given(method("GET"))
+                .and(path(format!("/hls/{name}")))
+                .respond_with(serve_ranges(std::fs::read(folder.join(&name)).unwrap()))
+                .mount(&self.server)
+                .await;
+        }
+        self.formats.push(json!({
+            "format": "hls", "format_id": "hls", "ext": "mp4", "protocol": "m3u8_native",
+            "url": format!("{}/hls/list.m3u8", self.server.uri()),
+            "manifest_url": format!("{}/hls/master.m3u8", self.server.uri()),
+            "vcodec": "avc1", "acodec": "mp4a.40.2", "height": 240, "http_headers": {"Referer": "https://example.com"},
+        }));
+    }
+}
+
+#[tokio::test]
+async fn site_that_only_offers_hls_is_downloaded() {
+    let mut site = Site::new().await;
+    site.offer_hls(4).await;
+    let video = site.video();
+
+    let file = site.downloader.download_video(&video, "x.mp4").await.unwrap();
+    decode(&file);
+    assert_eq!(duration(&file).round(), 40.0);
+    assert_eq!(codecs(&file), ["h264", "aac"]);
+
+    let sound = site
+        .downloader
+        .download(&video, "x.mp3")
+        .audio_only()
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(codecs(&sound), ["mp3"]);
+    assert_eq!(site.outputs(), ["x.mp3", "x.mp4"], "temporary files left behind");
+
+    let requests = site.server.received_requests().await.unwrap();
+    assert!(requests.iter().all(|request| request.headers.contains_key("referer")));
+}
+
+#[tokio::test]
+async fn hls_stream_with_a_missing_segment_is_an_error() {
+    let mut site = Site::new().await;
+    site.offer_hls(2).await;
+
+    let result = site.downloader.download_video(&site.video(), "x.mp4").await;
+
+    assert!(result.is_err(), "half of the video is missing");
+    assert!(site.outputs().is_empty(), "{:?}", site.outputs());
+}
+
+#[tokio::test]
+async fn file_of_unknown_codecs_is_downloaded() {
+    let mut site = Site::new().await;
+    let media = format!("{VIDEO} {AUDIO} -c:v libx264 -c:a aac");
+    site.offer("v.mp4", &media, ("none", "none")).await;
+    // What yt-dlp gives when the site does not tell the codecs
+    let format = site.formats[0].as_object_mut().unwrap();
+    format.insert("vcodec".to_string(), Value::Null);
+    format.remove("acodec");
+    format.insert("video_ext".to_string(), json!("mp4"));
+    format.insert("audio_ext".to_string(), json!("none"));
+    let video = site.video();
+
+    let file = site.downloader.download_video(&video, "x.mp4").await.unwrap();
+    decode(&file);
+    assert_eq!(codecs(&file), ["h264", "aac"]);
+
+    let sound = site
+        .downloader
+        .download(&video, "x.mp3")
+        .audio_only()
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(codecs(&sound), ["mp3"]);
+}
+
+/// The URLs of a whole YouTube answer are sometimes refused: a new answer gives working ones.
+#[cfg(unix)]
+#[tokio::test]
+async fn refused_urls_are_asked_again() {
+    let mut site = Site::new().await;
+    site.offer_mp4().await;
+    let fresh = serde_json::to_string(&site.video()).unwrap();
+    std::fs::write(site.dir.path().join("fresh.json"), fresh).unwrap();
+    let answer = format!(
+        "echo call >> '{0}/calls'; cat '{0}/fresh.json'",
+        site.dir.path().display()
+    );
+    let ytdlp = crate::common::binaries::script(site.dir.path(), "yt-dlp", &answer);
+    site.downloader = Downloader::builder(Libraries::new(ytdlp, "ffmpeg".into()), site.dir.path().join("output"))
+        .build()
+        .await
+        .unwrap();
+    Mock::given(path("/refused"))
+        .respond_with(wiremock::ResponseTemplate::new(403))
+        .mount(&site.server)
+        .await;
+    let mut refused = site.video();
+    for format in &mut refused.formats {
+        format.download_info.url = Some(format!("{}/refused", site.server.uri()));
+    }
+
+    let file = site.downloader.download_video(&refused, "x.mp4").await.unwrap();
+    decode(&file);
+    let range = PartialRange::time_range(17.0, 24.0).unwrap();
+    let downloader = &site.downloader;
+    let clip = downloader.download_video_partial(&refused, &range, "clip.mp4").await;
+    assert_clip(&clip.unwrap(), 7.0);
+
+    // Still refused with new URLs: one more try, not an endless loop
+    std::fs::remove_file(site.dir.path().join("calls")).unwrap();
+    std::fs::write(
+        site.dir.path().join("fresh.json"),
+        serde_json::to_string(&refused).unwrap(),
+    )
+    .unwrap();
+    let error = downloader
+        .download(&refused, "y.m4a")
+        .execute_audio_stream()
+        .await
+        .unwrap_err();
+    assert_eq!(error.http_status(), Some(403));
+    let calls = std::fs::read_to_string(site.dir.path().join("calls")).unwrap();
+    assert_eq!(calls.lines().count(), 1);
+}

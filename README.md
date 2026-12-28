@@ -1003,8 +1003,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## 📋 Metadata
 The project supports automatic addition of metadata to downloaded files in several formats:
 
-- **MP3**: Title, artist, comment, genre (from tags), release year
-- **M4A**: Title, artist, comment, genre (from tags), release year
+- **MP3**: Title, artist, comment, genre (or tags), release year
+- **M4A**: Title, artist, comment, genre (or tags), release year
 - **MP4**: All basic metadata, plus technical information (resolution, FPS, video codec, video bitrate, audio codec, audio bitrate, audio channels, sample rate)
 - **WebM**: All basic metadata (via Matroska format), plus technical information as with MP4
 - **FLAC**: Title, artist, album, genre, date, description (via Vorbis comments through lofty), thumbnail embedding

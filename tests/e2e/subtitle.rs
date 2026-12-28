@@ -94,3 +94,48 @@ async fn download_all_subtitles_no_fallback_empty() {
         "Should be empty without fallback since short_video has no user subs"
     );
 }
+
+/// Some sites give the content of the subtitles instead of a URL.
+#[tokio::test]
+async fn download_subtitle_given_as_text() {
+    let server = helpers::setup_e2e_server().await;
+    let tmp = fixtures::temp_test_dir();
+    let downloader = helpers::build_e2e_downloader(&server.uri(), tmp.path()).await;
+    let mut video = helpers::load_e2e_short_video(&server.uri());
+    let subtitle = serde_json::from_str(r#"{"ext": "srt", "data": "1\n00:00:00,000 --> 00:00:01,000\nHi\n"}"#);
+    video.subtitles.insert("it".to_string(), vec![subtitle.unwrap()]);
+
+    let path = downloader
+        .download_subtitle(&video, "it", "subtitle_it.srt", false)
+        .await
+        .unwrap();
+    assert!(std::fs::read_to_string(path).unwrap().ends_with("Hi\n"));
+}
+
+/// YouTube refuses some languages after a few requests: the others must not be lost.
+#[tokio::test]
+async fn download_all_subtitles_keeps_the_languages_that_work() {
+    let server = helpers::setup_e2e_server().await;
+    let tmp = fixtures::temp_test_dir();
+    let downloader = helpers::build_e2e_downloader(&server.uri(), tmp.path()).await;
+    let mut video = helpers::load_e2e_short_video(&server.uri());
+    let given = serde_json::json!([{"ext": "srt", "data": "text"}]);
+    let missing = serde_json::json!([{"ext": "srt", "url": format!("{}/no-such-file", server.uri())}]);
+    let subtitles = serde_json::json!({"it": given, "de": missing, "es": missing, "live_chat": given});
+    video.subtitles = serde_json::from_value(subtitles).unwrap();
+
+    let files = downloader
+        .download_all_subtitles(&video, tmp.path(), false)
+        .await
+        .unwrap();
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert!(files[0].to_str().unwrap().ends_with(".it.srt"));
+
+    video.subtitles.remove("it");
+    assert!(
+        downloader
+            .download_all_subtitles(&video, tmp.path(), false)
+            .await
+            .is_err()
+    );
+}

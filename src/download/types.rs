@@ -21,7 +21,7 @@ pub type ProgressCallback = Arc<dyn Fn(u64, u64) + Send + Sync>;
 pub(crate) type ProgressCounters = Arc<std::sync::Mutex<HashMap<u64, (Arc<AtomicU64>, Arc<AtomicU64>)>>>;
 
 /// Number of download attempts in case of failure.
-pub(super) const DEFAULT_RETRY_ATTEMPTS: usize = 3;
+pub(super) const DEFAULT_RETRY_ATTEMPTS: usize = 5;
 /// Threshold for automatic cleanup of finished downloads.
 pub(super) const DEFAULT_CLEANUP_THRESHOLD: usize = 1000;
 

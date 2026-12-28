@@ -176,7 +176,7 @@ impl Downloader {
         format: &Format,
     ) -> crate::error::Result<()> {
         let path: PathBuf = path.into();
-        let format_type = format.format_type();
+        let format_type = format.content_type();
         let is_standalone_format = format_type.is_audio_and_video() || format_type.is_audio();
 
         tracing::debug!(

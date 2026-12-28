@@ -7,11 +7,13 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use serde_with::{DefaultOnNull, VecSkipError, serde_as};
 
-use crate::model::utils::serde::LogSkipped;
+use crate::model::thumbnail::Thumbnail;
+use crate::model::utils::serde::{LogSkipped, json_lenient};
 
 /// Represents a YouTube playlist.
 #[serde_as]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde_with::apply(Option => #[serde(default, deserialize_with = "json_lenient")])]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Playlist {
     /// The unique identifier of the playlist.
     pub id: String,
@@ -28,6 +30,38 @@ pub struct Playlist {
     pub uploader_id: Option<String>,
     /// The uploader URL (channel URL).
     pub uploader_url: Option<String>,
+    /// The channel display name.
+    pub channel: Option<String>,
+    /// The channel ID, not the @username.
+    pub channel_id: Option<String>,
+    /// The URL of the channel.
+    pub channel_url: Option<String>,
+    /// The number of subscribers the channel has.
+    pub channel_follower_count: Option<i64>,
+    /// Whether the channel has a verified badge.
+    pub channel_is_verified: Option<bool>,
+
+    /// If the playlist is public, unlisted, or private.
+    pub availability: Option<String>,
+    /// The number of views the playlist has.
+    pub view_count: Option<i64>,
+    /// The day of the last modification in UTC (YYYYMMDD).
+    pub modified_date: Option<String>,
+    /// The tags of the playlist.
+    #[serde(default, deserialize_with = "json_lenient")]
+    pub tags: Vec<String>,
+    /// The thumbnails of the playlist.
+    #[serde(default)]
+    #[serde_as(deserialize_as = "DefaultOnNull<VecSkipError<_, LogSkipped>>")]
+    pub thumbnails: Vec<Thumbnail>,
+    /// The id of the extractor.
+    pub extractor: Option<String>,
+    /// The name of the extractor.
+    pub extractor_key: Option<String>,
+    /// The URL given to yt-dlp.
+    pub original_url: Option<String>,
+    /// Unix timestamp of when yt-dlp fetched the playlist.
+    pub epoch: Option<i64>,
 
     /// The list of video entries in the playlist.
     #[serde(default)]
@@ -216,7 +250,8 @@ impl Playlist {
 
 /// Represents an entry (video) in a playlist.
 #[serde_as]
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde_with::apply(Option => #[serde(default, deserialize_with = "json_lenient")])]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PlaylistEntry {
     /// The video ID. May be an empty string if the site only gives a URL.
     #[serde(default)]
@@ -236,11 +271,35 @@ pub struct PlaylistEntry {
     pub duration: Option<f64>,
     /// The thumbnail URL.
     pub thumbnail: Option<String>,
+    /// The thumbnails of the video.
+    #[serde(default)]
+    #[serde_as(deserialize_as = "DefaultOnNull<VecSkipError<_, LogSkipped>>")]
+    pub thumbnails: Vec<Thumbnail>,
+    /// The description of the video.
+    pub description: Option<String>,
+    /// The number of views the video has.
+    pub view_count: Option<i64>,
+    /// The upload date of the video, as a Unix timestamp.
+    pub timestamp: Option<i64>,
+    /// Unix timestamp of a scheduled premiere or live start time.
+    pub release_timestamp: Option<i64>,
+    /// Whether the video is, was or will be a live stream, e.g. 'is_live' or 'is_upcoming'.
+    pub live_status: Option<String>,
 
     /// The uploader/channel name.
     pub uploader: Option<String>,
+    /// The uploader ID.
+    pub uploader_id: Option<String>,
+    /// The URL of the uploader's profile page.
+    pub uploader_url: Option<String>,
+    /// The channel display name.
+    pub channel: Option<String>,
     /// The channel ID.
     pub channel_id: Option<String>,
+    /// The URL of the channel.
+    pub channel_url: Option<String>,
+    /// Whether the channel has a verified badge.
+    pub channel_is_verified: Option<bool>,
 
     /// Video availability status.
     pub availability: Option<String>,

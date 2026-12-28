@@ -5,16 +5,21 @@ use std::hash::{Hash, Hasher};
 
 use serde::{Deserialize, Serialize};
 
+use crate::model::format::HttpHeaders;
+use crate::model::utils::serde::json_lenient;
+
 /// Represents a thumbnail of a YouTube video.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde_with::apply(Option => #[serde(default, deserialize_with = "json_lenient")])]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Thumbnail {
     /// The URL of the thumbnail.
     pub url: String,
     /// The preference index of the thumbnail, e.g. '-35' or '0'.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "json_lenient")]
     pub preference: i64,
 
-    /// The ID of the thumbnail.
+    /// The ID of the thumbnail. Empty for the entries of a playlist.
+    #[serde(default)]
     pub id: String,
     /// The height of the thumbnail, can be `None`.
     pub height: Option<i64>,
@@ -22,6 +27,12 @@ pub struct Thumbnail {
     pub width: Option<i64>,
     /// The resolution of the thumbnail, can be `None`, e.g. '1920x1080'.
     pub resolution: Option<String>,
+    /// The extension of the image, when the URL does not show it.
+    pub ext: Option<String>,
+    /// The size of the image, in bytes.
+    pub filesize: Option<i64>,
+    /// The HTTP headers needed to download the image.
+    pub http_headers: Option<HttpHeaders>,
 }
 
 // Implementation of the Display trait for Thumbnail

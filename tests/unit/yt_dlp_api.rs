@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use yt_dlp::model::caption::Subtitle;
 use yt_dlp::model::chapter::Chapter;
+use yt_dlp::model::comment::Comment;
+use yt_dlp::model::format::{DownloaderOptions, Fragment, HlsAes};
 use yt_dlp::model::heatmap::HeatmapPoint;
 use yt_dlp::model::thumbnail::Thumbnail;
 
@@ -26,80 +28,14 @@ struct Api {
 /// The documented fields that the crate leaves out on purpose, as `<list>.<field>`.
 /// To support one of them, add it to its struct in `src/model` and remove it from here.
 const IGNORED_FIELDS: &[&str] = &[
-    // Comments are not modelled
-    "video.comments",
-    // Music
-    "video.album",
+    // Deprecated: yt-dlp copies `artists`, `genres`... to them
     "video.album_artist",
-    "video.album_artists",
-    "video.album_type",
     "video.artist",
-    "video.artists",
     "video.composer",
-    "video.composers",
-    "video.disc_number",
-    "video.genre",
-    "video.genres",
-    "video.track",
-    "video.track_id",
-    "video.track_number",
-    // Series and podcasts
-    "video.chapter",
-    "video.chapter_id",
-    "video.chapter_number",
-    "video.episode",
-    "video.episode_id",
-    "video.episode_number",
-    "video.season",
-    "video.season_id",
-    "video.season_number",
-    "video.series",
-    "video.series_id",
-    // Other details of the video
-    "video.alt_title",
-    "video.average_rating",
-    "video.cast",
     "video.creator",
-    "video.creators",
-    "video.direct",
-    "video.dislike_count",
-    "video.display_id",
-    "video.license",
-    "video.location",
-    "video.modified_date",
-    "video.modified_timestamp",
-    "video.release_date",
-    "video.repost_count",
-    "video.save_count",
-    // Parts of a video asked for in its URL
-    "video.end_time",
-    "video.section_end",
-    "video.section_start",
-    "video.start_time",
-    // `Video::upload_date` is read from `timestamp`, which is more precise
-    "video.upload_date",
-    // Only in `Video` with the live features
-    "video.concurrent_view_count",
-    // Used by the downloaders of yt-dlp, which the crate replaces
-    "formats.extra_param_to_key_url",
-    "formats.extra_param_to_segment_url",
-    "formats.fragment_base_url",
-    "formats.hls_aes",
-    "formats.hls_media_playlist_data",
-    "formats.impersonate",
-    "formats.is_dash_periods",
-    "formats.is_from_start",
-    "formats.manifest_stream_number",
-    "formats.no_resume",
-    "formats.preference",
-    "formats.request_data",
-    "formats.stretched_ratio",
-    "subtitles.data",
-    "subtitles.http_headers",
-    "subtitles.impersonate",
-    "thumbnails.ext",
-    "thumbnails.filesize",
-    "thumbnails.http_headers",
+    "video.genre",
+    // A Python object, which cannot be written as JSON
+    "formats.downloader_options.ws",
 ];
 
 fn api() -> Api {
@@ -185,8 +121,12 @@ fn every_documented_field_is_supported_or_ignored() {
     let supported = BTreeMap::from([
         ("video", all_video),
         ("formats", format),
-        ("thumbnails", names_of::<Thumbnail>(json!({"id": "0", "url": ""}))),
-        ("subtitles", names_of::<Subtitle>(json!({"ext": "vtt", "url": ""}))),
+        ("formats.fragments", names(Fragment::default())),
+        ("formats.hls_aes", names(HlsAes::default())),
+        ("formats.downloader_options", names(DownloaderOptions::default())),
+        ("thumbnails", names(Thumbnail::default())),
+        ("subtitles", names(Subtitle::default())),
+        ("comments", names(Comment::default())),
         (
             "chapters",
             names_of::<Chapter>(json!({"start_time": 0.0, "end_time": 1.0})),
@@ -199,10 +139,6 @@ fn every_documented_field_is_supported_or_ignored() {
 
     let mut missing = Vec::new();
     for (list, fields) in api().fields {
-        // The content of a field that is ignored as a whole
-        if IGNORED_FIELDS.contains(&format!("video.{list}").as_str()) {
-            continue;
-        }
         let known = supported.get(list.as_str());
         for field in fields {
             let name = format!("{list}.{field}");

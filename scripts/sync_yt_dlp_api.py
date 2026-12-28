@@ -26,6 +26,9 @@ EXPECTED = {
     "youtube_clients": "web",
     "video": "title",
     "formats": "format_id",
+    "formats.fragments": "url",
+    "formats.hls_aes": "key",
+    "formats.downloader_options": "http_chunk_size",
     "thumbnails": "url",
     "subtitles": "url",
     "comments": "author",
@@ -41,19 +44,30 @@ def read_options():
 
 
 def read_fields(doc):
-    """Reads the "name:  description" lines, and the "* name  description" lists below some of them."""
+    """Reads the "name:  description" lines, and the "* name  description" lists below some of them.
+
+    A deeper list describes a field of a field: it is named "formats.fragments", for example.
+    """
     fields = {"video": set()}
-    # The text before and after each field name of the first column
-    _, *parts = re.split(r"^([a-z]\w*):\s", doc, flags=re.MULTILINE)
-    for name, text in zip(parts[::2], parts[1::2]):
-        fields["video"].add(name)
-        # A field ends at the next line of the first column
-        text = re.split(r"^\S", text, maxsplit=1, flags=re.MULTILINE)[0]
-        bullets = re.findall(r'^( +)\* "?([a-z]\w*)', text, flags=re.MULTILINE)
-        if bullets:
-            # Deeper lists describe a field of a field
-            indent = min(len(spaces) for spaces, _ in bullets)
-            fields[name] = {bullet for spaces, bullet in bullets if len(spaces) == indent}
+    section = owner = None
+    for line in doc.splitlines():
+        if name := re.match(r"([a-z]\w*):\s", line):
+            section, owner, indent = name[1], None, None
+            fields["video"].add(section)
+        elif bullet := re.match(r'( +)\* "?([a-z]\w*)(?:"|  |$| (?=[A-Z(]))', line):
+            if section is None:
+                continue
+            indent = indent or len(bullet[1])
+            if len(bullet[1]) == indent:
+                owner = bullet[2]
+                fields.setdefault(section, set()).add(owner)
+            else:
+                fields.setdefault(f"{section}.{owner}" if owner else section, set()).add(bullet[2])
+        elif line and not line[0].isspace():
+            section = None
+        elif section and indent and line.strip() and len(line) - len(line.lstrip()) <= indent:
+            # A sentence between two lists, e.g. "RTMP formats can also have these additional fields"
+            owner = None
     return fields
 
 

@@ -316,6 +316,7 @@ fn compute_playlist_download_progress_percentage_correctly() {
         uploader: None,
         channel_id: None,
         availability: None,
+        ..Default::default()
     };
     let progress = PlaylistDownloadProgress {
         entry,
@@ -340,6 +341,7 @@ fn compute_playlist_download_progress_zero_when_total_zero() {
         uploader: None,
         channel_id: None,
         availability: None,
+        ..Default::default()
     };
     let progress = PlaylistDownloadProgress {
         entry,
@@ -363,6 +365,7 @@ fn display_playlist_download_progress_shows_completion_ratio() {
         uploader: None,
         channel_id: None,
         availability: None,
+        ..Default::default()
     };
     let progress = PlaylistDownloadProgress {
         entry,
@@ -385,6 +388,7 @@ fn thumbnail_serde_round_trip() {
         height: Some(720),
         width: Some(1280),
         resolution: Some("1280x720".to_string()),
+        ..Default::default()
     };
     let json = serde_json::to_string(&thumb).unwrap();
     let back: Thumbnail = serde_json::from_str(&json).unwrap();
@@ -400,6 +404,7 @@ fn thumbnail_display() {
         height: Some(720),
         width: Some(1280),
         resolution: Some("1280x720".to_string()),
+        ..Default::default()
     };
     let display = format!("{}", thumb);
     assert!(display.contains("thumb1"));
@@ -415,6 +420,7 @@ fn thumbnail_display_no_resolution() {
         height: None,
         width: None,
         resolution: None,
+        ..Default::default()
     };
     let display = format!("{}", thumb);
     assert!(display.contains("unknown"));
@@ -429,6 +435,7 @@ fn thumbnail_hash() {
         height: None,
         width: None,
         resolution: None,
+        ..Default::default()
     };
     let t2 = Thumbnail {
         url: "https://example.com/b.jpg".to_string(),
@@ -437,6 +444,7 @@ fn thumbnail_hash() {
         height: None,
         width: None,
         resolution: None,
+        ..Default::default()
     };
     let hash1 = {
         let mut h = DefaultHasher::new();
@@ -459,6 +467,7 @@ fn automatic_caption_serde_round_trip() {
         extension: CaptionExtension::Vtt,
         url: "https://example.com/captions.vtt".to_string(),
         name: Some("English".to_string()),
+        ..Default::default()
     };
     let json = serde_json::to_string(&caption).unwrap();
     let back: AutomaticCaption = serde_json::from_str(&json).unwrap();
@@ -471,6 +480,7 @@ fn automatic_caption_display() {
         extension: CaptionExtension::Srt,
         url: "https://example.com/captions.srt".to_string(),
         name: Some("French".to_string()),
+        ..Default::default()
     };
     let display = format!("{}", caption);
     assert!(display.contains("French"));
@@ -483,6 +493,7 @@ fn automatic_caption_display_no_lang() {
         extension: CaptionExtension::Vtt,
         url: "https://example.com/captions.vtt".to_string(),
         name: None,
+        ..Default::default()
     };
     let display = format!("{}", caption);
     assert!(display.contains("unknown"));
@@ -527,6 +538,7 @@ fn subtitle_serde_round_trip() {
         url: "https://example.com/sub.vtt".to_string(),
         extension: CaptionExtension::Vtt,
         is_automatic: false,
+        ..Default::default()
     };
     let json = serde_json::to_string(&sub).unwrap();
     let back: Subtitle = serde_json::from_str(&json).unwrap();
@@ -539,6 +551,7 @@ fn subtitle_from_automatic_caption() {
         extension: CaptionExtension::Vtt,
         url: "https://example.com/auto.vtt".to_string(),
         name: Some("English".to_string()),
+        ..Default::default()
     };
     let sub = Subtitle::from_automatic_caption(&caption, "en".to_string());
     assert!(sub.is_automatic);
@@ -554,6 +567,7 @@ fn subtitle_is_format() {
         url: "https://example.com/sub.srt".to_string(),
         extension: CaptionExtension::Srt,
         is_automatic: false,
+        ..Default::default()
     };
     assert!(sub.is_format(&CaptionExtension::Srt));
     assert!(!sub.is_format(&CaptionExtension::Vtt));
@@ -567,6 +581,7 @@ fn subtitle_file_extension() {
         url: "https://example.com/sub.ass".to_string(),
         extension: CaptionExtension::Ass,
         is_automatic: false,
+        ..Default::default()
     };
     assert_eq!(sub.file_extension(), "ass");
 }
@@ -579,6 +594,7 @@ fn subtitle_display() {
         url: "https://example.com/sub.vtt".to_string(),
         extension: CaptionExtension::Vtt,
         is_automatic: true,
+        ..Default::default()
     };
     let display = format!("{}", sub);
     assert!(display.contains("French"));

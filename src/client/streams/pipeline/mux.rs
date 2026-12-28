@@ -68,6 +68,7 @@ impl Downloader {
             priority: request.priority,
             on_progress,
             available_at: request.video.and_then(|video| video.available_at),
+            page_url: request.video.and_then(|video| video.webpage_url.clone()),
             #[cfg(cache)]
             is_temporary: true,
         };
@@ -115,8 +116,14 @@ impl Downloader {
         clip: Option<(f64, f64)>,
         options: TransferOptions,
     ) -> Result<()> {
+        let mut fresh = None;
         if let Some(clip) = clip {
-            match self.fetch_clip(format, path, clip, options.clone()).await {
+            let mut result = self.fetch_clip(format, path, clip, options.clone()).await;
+            fresh = self.refreshed_format(&result, format, options.page_url.clone()).await;
+            if let Some(fresh) = &fresh {
+                result = self.fetch_clip(fresh, path, clip, options.clone()).await;
+            }
+            match result {
                 Ok(()) => return Ok(()),
                 Err(e @ Error::DownloadCancelled { .. }) => return Err(e),
                 Err(e) => tracing::warn!(
@@ -131,7 +138,7 @@ impl Downloader {
             is_temporary: true,
             ..options
         };
-        self.fetch_format(format, path, options).await
+        self.fetch_format(fresh.as_ref().unwrap_or(format), path, options).await
     }
 
     /// Combines local files into `output`, and announces it on the event bus.

@@ -14,7 +14,7 @@ use crate::model::format::Format;
 pub trait BaseMetadata {
     /// Extract basic metadata from a video.
     ///
-    /// Basic metadata includes: title, artist (channel), album, genre (from tags), date/year
+    /// Basic metadata includes: title, artist (or channel), album (or channel), genre (or tags), date/year
     ///
     /// # Arguments
     ///
@@ -26,14 +26,18 @@ pub trait BaseMetadata {
     fn extract_basic_metadata(video: &Video) -> Vec<(String, String)> {
         let mut metadata = vec![("title".to_string(), video.title.clone())];
 
-        Self::add_metadata_if_some(&mut metadata, "artist", video.channel.clone());
-        Self::add_metadata_if_some(&mut metadata, "album_artist", video.channel.clone());
-        Self::add_metadata_if_some(&mut metadata, "album", video.channel.clone());
+        // Few sites describe the music: the channel and the tags replace what is missing
+        let music = &video.music_info;
+        let join = |names: &[String]| (!names.is_empty()).then(|| names.join(", "));
+        let artist = join(&music.artists).or_else(|| video.channel.clone());
+        let album_artist = join(&music.album_artists).or_else(|| artist.clone());
+        let album = music.album.clone().or_else(|| video.channel.clone());
+        let genre = join(&music.genres).or_else(|| join(&video.tags));
 
-        // Add tags as genre
-        if !video.tags.is_empty() {
-            metadata.push(("genre".to_string(), video.tags.join(", ")));
-        }
+        Self::add_metadata_if_some(&mut metadata, "artist", artist);
+        Self::add_metadata_if_some(&mut metadata, "album_artist", album_artist);
+        Self::add_metadata_if_some(&mut metadata, "album", album);
+        Self::add_metadata_if_some(&mut metadata, "genre", genre);
 
         // Add dates
         if let Some(timestamp) = video.upload_date.filter(|&t| t > 0) {

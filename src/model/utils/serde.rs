@@ -1,6 +1,8 @@
 //! Serde utilities for serializing and deserializing data.
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 /// Fix issue with 'none' string in JSON.
 pub fn json_none<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -15,13 +17,34 @@ where
     }
 }
 
-/// Reads an integer that some extractors send as a float, e.g. `1700000000.0`.
-pub fn json_integer<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+/// Reads an optional value without ever failing: a value of an unexpected type counts as absent.
+///
+/// Each site fills the fields its own way, and one odd detail must not make the whole video unusable.
+/// An integer sent as a float (e.g. `1700000000.0`) and a text sent as a number are converted.
+pub(crate) fn json_lenient<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
+    T: DeserializeOwned + Default,
 {
-    let number: Option<f64> = Option::deserialize(deserializer)?;
-    Ok(number.map(|n| n as i64))
+    let value = Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Ok(T::default());
+    }
+
+    let error = match T::deserialize(&value) {
+        Ok(value) => return Ok(value),
+        Err(error) => error,
+    };
+    if let Value::Number(number) = &value {
+        let integer = number.as_f64().map(|float| Value::from(float as i64));
+        let text = Value::from(number.to_string());
+        let mut conversions = integer.into_iter().chain([text]);
+        if let Some(value) = conversions.find_map(|value| T::deserialize(value).ok()) {
+            return Ok(value);
+        }
+    }
+    tracing::warn!(error = %error, "Ignoring malformed value in yt-dlp output");
+    Ok(T::default())
 }
 
 /// Logs the list items skipped because they do not have the expected shape.

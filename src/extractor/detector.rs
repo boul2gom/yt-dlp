@@ -94,6 +94,9 @@ async fn detect_via_ytdlp(url: &str, executable_path: &Path) -> Result<String> {
         "--dump-single-json".to_string(),
         "--simulate".to_string(),
         "--no-warnings".to_string(),
+        // The site is known from the first item, without reading any video of a playlist
+        "--flat-playlist".to_string(),
+        "--playlist-end=1".to_string(),
         "--".to_string(),
         url.to_string(),
     ];

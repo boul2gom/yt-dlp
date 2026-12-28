@@ -4,10 +4,22 @@ use crate::Downloader;
 use crate::download::Fetcher;
 use crate::error::Error;
 use crate::model::Video;
-use crate::model::caption::Extension as CaptionExtension;
+use crate::model::caption::{Extension as CaptionExtension, Subtitle};
 use crate::utils::validation::sanitize_filename;
 
 impl Downloader {
+    /// Saves a subtitle, downloaded or given directly by the site.
+    async fn save_subtitle(&self, subtitle: &Subtitle, output_path: &Path) -> crate::error::Result<()> {
+        if let Some(data) = &subtitle.data {
+            crate::utils::fs::create_parent_dir(output_path).await?;
+            tokio::fs::write(output_path, data).await?;
+            return Ok(());
+        }
+
+        let fetcher = Fetcher::new(&subtitle.url, self.proxy.as_ref(), subtitle.http_headers.clone())?;
+        fetcher.fetch_asset(output_path).await
+    }
+
     /// Downloads a subtitle file for a specific language.
     ///
     /// # Arguments
@@ -50,14 +62,14 @@ impl Downloader {
 
         // Resolve subtitles for the language: prefer user-uploaded subtitles,
         // then fall back to automatic captions (e.g. YouTube auto-generated).
-        let owned_fallback: Vec<crate::model::caption::Subtitle>;
-        let subtitles: &[crate::model::caption::Subtitle] = if let Some(subs) = video.subtitles.get(language_code) {
+        let owned_fallback: Vec<Subtitle>;
+        let subtitles: &[Subtitle] = if let Some(subs) = video.subtitles.get(language_code) {
             subs.as_slice()
         } else if fallback_to_automatic {
             if let Some(captions) = video.automatic_captions.get(language_code) {
                 owned_fallback = captions
                     .iter()
-                    .map(|c| crate::model::caption::Subtitle::from_automatic_caption(c, language_code.to_string()))
+                    .map(|c| Subtitle::from_automatic_caption(c, language_code.to_string()))
                     .collect();
                 owned_fallback.as_slice()
             } else {
@@ -87,8 +99,7 @@ impl Downloader {
         tracing::debug!(url = subtitle.url, path = ?output_path, "💬 Downloading subtitle file");
 
         // Download the subtitle file
-        let fetcher = Fetcher::new(&subtitle.url, self.proxy.as_ref(), None)?;
-        fetcher.fetch_asset(&output_path).await?;
+        self.save_subtitle(subtitle, &output_path).await?;
 
         // Cache the downloaded subtitle
         #[cfg(cache)]
@@ -127,7 +138,11 @@ impl Downloader {
     ///
     /// # Returns
     ///
-    /// A vector of paths to the downloaded subtitle files.
+    /// A vector of paths to the downloaded subtitle files. The languages that fail are left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error if no subtitle could be downloaded.
     pub async fn download_all_subtitles(
         &self,
         video: &Video,
@@ -143,21 +158,22 @@ impl Downloader {
 
         let output_dir = output_dir.as_ref();
         let mut downloaded_files = Vec::new();
+        let mut first_error = None;
 
         // Merge language sources: manual subtitles take priority over automatic captions
-        let mut all_languages: std::collections::HashMap<&str, Vec<crate::model::caption::Subtitle>> =
-            std::collections::HashMap::new();
+        let mut all_languages: std::collections::HashMap<&str, Vec<Subtitle>> = std::collections::HashMap::new();
 
         if fallback_to_automatic {
             for (lang, captions) in &video.automatic_captions {
                 let subs: Vec<_> = captions
                     .iter()
-                    .map(|c| crate::model::caption::Subtitle::from_automatic_caption(c, lang.clone()))
+                    .map(|c| Subtitle::from_automatic_caption(c, lang.clone()))
                     .collect();
                 all_languages.entry(lang.as_str()).or_insert(subs);
             }
         }
-        for (lang, subs) in &video.subtitles {
+        // yt-dlp lists the messages of a past live stream among the subtitles, at the URL of a web page
+        for (lang, subs) in video.subtitles.iter().filter(|(lang, _)| *lang != "live_chat") {
             // Manual subtitles override automatic captions for the same language
             all_languages.insert(lang.as_str(), subs.clone());
         }
@@ -184,9 +200,16 @@ impl Downloader {
                 "💬 Downloading subtitle/caption"
             );
 
-            let fetcher = Fetcher::new(&subtitle.url, self.proxy.as_ref(), None)?;
-            fetcher.fetch_asset(&output_path).await?;
-            downloaded_files.push(output_path);
+            match self.save_subtitle(subtitle, &output_path).await {
+                Ok(()) => downloaded_files.push(output_path),
+                Err(e) => {
+                    tracing::warn!(video_id = %video.id, language_code, error = %e, "Failed to download subtitle");
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+        if let Some(error) = first_error.filter(|_| downloaded_files.is_empty()) {
+            return Err(error);
         }
 
         tracing::info!(

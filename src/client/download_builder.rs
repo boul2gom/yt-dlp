@@ -475,6 +475,7 @@ impl<'a> DownloadBuilder<'a> {
             priority: self.priority,
             on_progress: callback.map(ratio_callback),
             available_at: self.video.available_at,
+            page_url: self.video.webpage_url.clone(),
             #[cfg(cache)]
             is_temporary: false,
         }

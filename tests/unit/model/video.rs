@@ -289,8 +289,7 @@ fn video_with_floats_nulls_and_malformed_items_is_usable() {
     json["formats"][0]["downloader_options"] = serde_json::json!({"ffmpeg_args": ["-re"]});
     json["formats"][1]["fragments"] = serde_json::json!([{"path": "init.mp4"}, {"path": "1.m4s", "duration": 5.0}]);
     json["thumbnails"] = serde_json::json!([{"id": "0", "url": "https://example.com/t.jpg"}, {"id": "no-url"}]);
-    json["subtitles"] =
-        serde_json::json!({"en": [{"ext": "srt", "data": "inline"}, {"ext": "vtt", "url": "https://example.com/s"}]});
+    json["subtitles"] = serde_json::json!({"en": [{"ext": "srt", "data": "inline"}, {"ext": "vtt", "url": "https://example.com/s"}, {"url": "no-ext"}]});
     for key in ["tags", "categories", "automatic_captions", "chapters", "age_limit"] {
         json[key] = serde_json::Value::Null;
     }
@@ -302,5 +301,67 @@ fn video_with_floats_nulls_and_malformed_items_is_usable() {
     assert_eq!(video.release_timestamp, Some(1_700_000_001));
     assert_eq!(video.formats.len(), expected_formats);
     assert_eq!(video.thumbnails.len(), 1);
-    assert_eq!(video.subtitles["en"].len(), 1);
+    assert_eq!(video.subtitles["en"].len(), 2);
+    assert_eq!(video.subtitles["en"][0].data.as_deref(), Some("inline"));
+}
+
+// ============================== Optional details ==============================
+
+fn video_with(details: serde_json::Value) -> Video {
+    let mut json: serde_json::Value = serde_json::from_str(&fixtures::load_json_string("generic_video.json")).unwrap();
+    let details = details.as_object().unwrap().clone();
+    json.as_object_mut().unwrap().extend(details);
+    serde_json::from_value(json).unwrap()
+}
+
+#[test]
+fn details_the_site_does_not_give_are_absent() {
+    let absent = video_with(serde_json::json!({}));
+    let null =
+        video_with(serde_json::json!({"artists": null, "album": null, "episode_number": null, "comments": null}));
+    for video in [absent, null] {
+        assert_eq!(video.music_info, Default::default());
+        assert_eq!(video.series_info, Default::default());
+        assert!(video.comments.is_empty());
+        assert_eq!(video.license, None);
+    }
+}
+
+#[test]
+fn details_of_music_series_and_comments_are_read() {
+    let video = video_with(serde_json::json!({
+        "artists": ["Alice", "Bob"], "album": "First Album", "track_number": 3,
+        "series": "The Show", "season_number": 2, "episode": "Pilot",
+        "license": "CC-BY", "upload_date": "20261228",
+        "comments": [{"id": "c1", "parent": "root", "text": "Nice", "is_pinned": true}],
+    }));
+    assert_eq!(video.music_info.artists, ["Alice", "Bob"]);
+    assert_eq!(video.music_info.album.as_deref(), Some("First Album"));
+    assert_eq!(video.music_info.track_number, Some(3));
+    assert_eq!(video.series_info.series.as_deref(), Some("The Show"));
+    assert_eq!(video.series_info.season_number, Some(2));
+    assert_eq!(video.series_info.episode.as_deref(), Some("Pilot"));
+    assert_eq!(video.license.as_deref(), Some("CC-BY"));
+    assert_eq!(video.upload_day.as_deref(), Some("20261228"));
+    assert_eq!(video.comments[0].text.as_deref(), Some("Nice"));
+    assert_eq!(video.comments[0].is_pinned, Some(true));
+
+    // The cache stores the video as JSON
+    let stored = serde_json::to_string(&video).unwrap();
+    assert_eq!(serde_json::from_str::<Video>(&stored).unwrap(), video);
+}
+
+#[test]
+fn a_detail_of_an_unexpected_type_does_not_fail_the_video() {
+    let video = video_with(serde_json::json!({
+        "artists": "Alice", "view_count": "many", "average_rating": {},
+        "episode_number": 4.0, "episode_id": 1234, "comments": "closed",
+    }));
+    assert!(video.music_info.artists.is_empty());
+    assert_eq!(video.view_count, None);
+    assert_eq!(video.average_rating, None);
+    assert!(video.comments.is_empty());
+    // A number written another way is kept
+    assert_eq!(video.series_info.episode_number, Some(4));
+    assert_eq!(video.series_info.episode_id.as_deref(), Some("1234"));
 }

@@ -39,6 +39,49 @@ async fn url_starting_with_a_dash_is_never_an_option() {
     assert_eq!(args[args.len() - 2..], ["--", "--exec=touch pwned"]);
 }
 
+/// What yt-dlp prints for a playlist: its entries do not repeat `_version`.
+fn playlist_of(videos: usize) -> String {
+    let mut entry: serde_json::Value = serde_json::from_str(&fixtures::load_json_string("video.json")).unwrap();
+    let version = entry.as_object_mut().unwrap().remove("_version").unwrap();
+    serde_json::json!({
+        "_type": "playlist", "id": "PL1", "title": "A playlist", "extractor": "youtube:tab",
+        "extractor_key": "YoutubeTab", "entries": vec![entry; videos], "_version": version,
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn video_link_that_names_a_playlist_gives_the_video() {
+    let dir = tempfile::tempdir().unwrap();
+    let downloader = downloader(dir.path(), &fixtures::load_json_string("video.json")).await;
+
+    downloader
+        .fetch_video_infos("https://www.youtube.com/watch?v=gXtp6C-3JKo&list=RDgXtp6C-3JKo&start_radio=1")
+        .await
+        .expect("fetch failed");
+
+    let args = logged_args(dir.path(), "yt-dlp");
+    assert!(args.contains(&"--no-playlist".to_string()), "{args:?}");
+}
+
+#[tokio::test]
+async fn playlist_is_not_taken_for_a_video() {
+    let url = "https://www.youtube.com/playlist?list=PL1";
+    for videos in [0, 2] {
+        let dir = tempfile::tempdir().unwrap();
+        let downloader = downloader(dir.path(), &playlist_of(videos)).await;
+        let error = downloader.fetch_video_infos(url).await.unwrap_err();
+        assert!(error.to_string().contains(url), "{error}");
+    }
+
+    // Some sites wrap their only video in a playlist
+    let dir = tempfile::tempdir().unwrap();
+    let downloader = downloader(dir.path(), &playlist_of(1)).await;
+    let video = downloader.fetch_video_infos(url).await.expect("fetch failed");
+    assert_eq!(video.id, "gXtp6C-3JKo");
+    assert!(!video.formats.is_empty());
+}
+
 #[tokio::test]
 async fn flat_playlist_entries_get_distinct_indices() {
     let mut json: serde_json::Value = serde_json::from_str(&fixtures::load_json_string("playlist.json")).unwrap();
