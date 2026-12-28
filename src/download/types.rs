@@ -123,8 +123,8 @@ impl PartialOrd for DownloadTask {
 
 impl Ord for DownloadTask {
     fn cmp(&self, other: &Self) -> Ordering {
-        // First compare by priority (higher priority = more prioritary)
-        let priority_cmp = (other.priority as i32).cmp(&(self.priority as i32));
+        // The queue is a max-heap: the highest priority is popped first
+        let priority_cmp = (self.priority as i32).cmp(&(other.priority as i32));
         if priority_cmp != Ordering::Equal {
             return priority_cmp;
         }
@@ -149,9 +149,6 @@ pub struct ManagerConfig {
     /// Number of download attempts in case of failure
     #[builder(default = DEFAULT_RETRY_ATTEMPTS)]
     pub retry_attempts: usize,
-    /// Maximum buffer size per download (in bytes)
-    #[builder(default = SpeedProfile::default().max_buffer_size())]
-    pub max_buffer_size: usize,
     /// Optional proxy configuration
     #[builder(default)]
     pub proxy: Option<ProxyConfig>,
@@ -182,7 +179,6 @@ impl ManagerConfig {
             segment_size: profile.segment_size(),
             parallel_segments: profile.parallel_segments(),
             retry_attempts: DEFAULT_RETRY_ATTEMPTS,
-            max_buffer_size: profile.max_buffer_size(),
             proxy: None,
             speed_profile: profile,
             cleanup_threshold: DEFAULT_CLEANUP_THRESHOLD,
@@ -195,7 +191,6 @@ impl ManagerConfig {
         self.max_concurrent_downloads = profile.max_concurrent_downloads();
         self.segment_size = profile.segment_size();
         self.parallel_segments = profile.parallel_segments();
-        self.max_buffer_size = profile.max_buffer_size();
         self.speed_profile = profile;
         self
     }
@@ -261,6 +256,8 @@ pub enum DownloadStatus {
     Failed {
         /// Error message
         reason: String,
+        /// The HTTP status sent by the server, if that is why the download failed
+        http_status: Option<u16>,
     },
     /// Download was cancelled
     Canceled,
@@ -275,7 +272,7 @@ impl std::fmt::Display for DownloadStatus {
                 total_bytes,
             } => write!(f, "Downloading({}/{})", downloaded_bytes, total_bytes),
             Self::Completed => f.write_str("Completed"),
-            Self::Failed { reason } => write!(f, "Failed(reason={})", reason),
+            Self::Failed { reason, .. } => write!(f, "Failed(reason={})", reason),
             Self::Canceled => f.write_str("Canceled"),
         }
     }

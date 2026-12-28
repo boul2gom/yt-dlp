@@ -1,7 +1,6 @@
 use std::future::Future;
 
 use crate::Downloader;
-use crate::error::Error;
 use crate::model::Video;
 
 impl Downloader {
@@ -71,23 +70,12 @@ impl Downloader {
         }
     }
 
-    /// Emits a `DownloadEvent` through all registered sinks in order:
-    /// hooks (with 30 s timeout), webhooks (non-blocking channel send), then the broadcast bus.
+    /// Emits a `DownloadEvent` on the bus, from which hooks and webhooks are fed.
     ///
     /// # Arguments
     ///
     /// * `event` - The event to emit.
-    pub(crate) async fn emit_event(&self, event: crate::events::DownloadEvent) {
-        #[cfg(feature = "hooks")]
-        if let Some(registry) = &self.hook_registry {
-            registry.execute(&event).await;
-        }
-
-        #[cfg(feature = "webhooks")]
-        if let Some(delivery) = &self.webhook_delivery {
-            delivery.process_event(&event).await;
-        }
-
+    pub(crate) fn emit_event(&self, event: crate::events::DownloadEvent) {
         self.event_bus.emit_if_subscribed(event);
     }
 
@@ -182,8 +170,7 @@ impl Downloader {
                     url: url.to_string(),
                     video: Box::new(v.clone()),
                     duration,
-                })
-                .await;
+                });
 
                 v
             }
@@ -199,8 +186,7 @@ impl Downloader {
                     url: url.to_string(),
                     error: e.to_string(),
                     duration,
-                })
-                .await;
+                });
 
                 return Err(e);
             }
@@ -253,7 +239,7 @@ impl Downloader {
 
     /// Helper to execute an action with automatic URL expiry retry.
     ///
-    /// This method will execute the given action. If it fails with `Error::UrlExpired`,
+    /// This method will execute the given action. If the server answers 403 or 410,
     /// it will refresh the video metadata and retry the action once.
     ///
     /// # Arguments
@@ -270,7 +256,7 @@ impl Downloader {
 
         match action(video.clone()).await {
             Ok(result) => Ok(result),
-            Err(Error::UrlExpired) => {
+            Err(e) if matches!(e.http_status(), Some(403 | 410)) => {
                 tracing::warn!("URL expired, refreshing metadata and retrying...");
 
                 // Refresh metadata bypassing cache

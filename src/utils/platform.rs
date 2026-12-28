@@ -106,7 +106,7 @@ impl Architecture {
         match arch {
             "x86_64" => Architecture::X64,
             "x86" => Architecture::X86,
-            "armv7l" => Architecture::Armv7l,
+            "arm" => Architecture::Armv7l,
             "aarch64" => Architecture::Aarch64,
             _ => Architecture::Unknown(arch.to_string()),
         }

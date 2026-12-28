@@ -300,7 +300,6 @@ fn handle_event(state: &mut StatsInner, event: &DownloadEvent) {
                 duration: Some(*duration),
                 queue_wait: rec.queue_wait,
                 peak_speed: rec.peak_speed,
-                retry_count: 0,
             });
 
             tracing::debug!(
@@ -311,13 +310,8 @@ fn handle_event(state: &mut StatsInner, event: &DownloadEvent) {
             );
         }
 
-        DownloadEvent::DownloadFailed {
-            download_id,
-            retry_count,
-            ..
-        } => {
+        DownloadEvent::DownloadFailed { download_id, .. } => {
             state.failed += 1;
-            state.total_retries += *retry_count as u64;
 
             let rec = resolve_in_progress_record(state.in_progress.remove(download_id));
 
@@ -330,23 +324,19 @@ fn handle_event(state: &mut StatsInner, event: &DownloadEvent) {
                 duration: rec.elapsed,
                 queue_wait: rec.queue_wait,
                 peak_speed: rec.peak_speed,
-                retry_count: *retry_count,
             });
 
-            tracing::debug!(
-                download_id = download_id,
-                retry_count = retry_count,
-                "📊 Download failed"
-            );
+            tracing::debug!(download_id = download_id, "📊 Download failed");
         }
 
         DownloadEvent::DownloadCanceled { download_id, .. } => {
             state.canceled += 1;
-            if state.queued > 0 {
-                state.queued -= 1;
-            }
 
-            let rec = resolve_in_progress_record(state.in_progress.remove(download_id));
+            let record = state.in_progress.remove(download_id);
+            if record.as_ref().is_some_and(|r| r.started_at.is_none()) {
+                state.queued = state.queued.saturating_sub(1);
+            }
+            let rec = resolve_in_progress_record(record);
 
             state.push_history(CompletedDownload {
                 download_id: *download_id,
@@ -357,7 +347,6 @@ fn handle_event(state: &mut StatsInner, event: &DownloadEvent) {
                 duration: None,
                 queue_wait: rec.queue_wait,
                 peak_speed: 0.0,
-                retry_count: 0,
             });
 
             tracing::debug!(download_id = download_id, "📊 Download canceled");
@@ -562,7 +551,6 @@ fn build_snapshot(state: &StatsInner) -> GlobalSnapshot {
             duration: r.duration,
             queue_wait: r.queue_wait,
             peak_speed_bytes_per_sec: r.peak_speed,
-            retry_count: r.retry_count,
         })
         .collect();
 
@@ -574,7 +562,6 @@ fn build_snapshot(state: &StatsInner) -> GlobalSnapshot {
             canceled: state.canceled,
             queued: state.queued,
             total_bytes: state.total_bytes,
-            total_retries: state.total_retries,
             total_duration: state.total_download_duration,
             avg_duration: state.avg_download_duration(),
             avg_speed_bytes_per_sec: state.avg_speed_bytes_per_sec(),

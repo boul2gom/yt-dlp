@@ -179,9 +179,18 @@ impl VideoBackend for RedbVideoCache {
         let db = self.db.clone();
         let ttl = self.ttl;
 
-        tokio::task::spawn_blocking(move || clean_redb_table(&db, VIDEOS, ttl, &std::path::PathBuf::new(), "video"))
-            .await
-            .map_err(|e| crate::error::Error::runtime("redb clean videos", e))?
+        tokio::task::spawn_blocking(move || {
+            clean_redb_table(
+                &db,
+                VIDEOS,
+                ttl,
+                std::path::Path::new(""),
+                Some(VIDEO_URL_INDEX),
+                "video",
+            )
+        })
+        .await
+        .map_err(|e| crate::error::Error::runtime("redb clean videos", e))?
     }
 
     async fn get_by_id(&self, id: &str) -> Result<CachedVideo> {

@@ -22,7 +22,8 @@ use crate::download::config::speed_profile::SpeedProfile;
 pub use crate::download::types::{DownloadPriority, DownloadStatus, ManagerConfig, ProgressUpdate};
 use crate::download::types::{DownloadTask, ProgressCallback, ProgressCounters};
 use crate::download::worker::{
-    WorkerContext, build_progress_callback, emit_bus_event, prepare_task_fetcher, run_download_task,
+    SHUTDOWN_REASON, WorkerContext, build_progress_callback, emit_bus_event, finish_cancelled, is_terminal_status,
+    prepare_task_fetcher, run_download_task,
 };
 use crate::error::Result;
 use crate::model::format::HttpHeaders;
@@ -63,12 +64,12 @@ pub struct DownloadManager {
 
 /// Internal options bundle for enqueuing tasks without parameter explosion.
 #[derive(Default)]
-struct EnqueueOptions {
-    priority: DownloadPriority,
-    progress_callback: Option<ProgressCallback>,
-    http_headers: Option<crate::model::format::HttpHeaders>,
-    range_constraint: Option<(u64, u64)>,
-    available_at: Option<i64>,
+pub(crate) struct EnqueueOptions {
+    pub(crate) priority: DownloadPriority,
+    pub(crate) progress_callback: Option<ProgressCallback>,
+    pub(crate) http_headers: Option<crate::model::format::HttpHeaders>,
+    pub(crate) range_constraint: Option<(u64, u64)>,
+    pub(crate) available_at: Option<i64>,
 }
 
 impl DownloadManager {
@@ -123,7 +124,7 @@ impl DownloadManager {
             config: config.clone(),
             client,
             queue: Arc::new(Mutex::new(BinaryHeap::new())),
-            semaphore: Arc::new(Semaphore::new(config.max_concurrent_downloads)),
+            semaphore: Arc::new(Semaphore::new(config.max_concurrent_downloads.max(1))),
             next_id: Arc::new(Mutex::new(0)),
             statuses: Arc::new(Mutex::new(HashMap::new())),
             tasks: Arc::new(Mutex::new(HashMap::new())),
@@ -138,11 +139,21 @@ impl DownloadManager {
         }
     }
 
+    /// Stops this manager when `token` is cancelled, as [`DownloadManager::shutdown`] does.
+    ///
+    /// # Arguments
+    ///
+    /// * `token` - The token to follow. Shutting down the manager does not cancel it.
+    pub fn with_cancellation_token(mut self, token: &CancellationToken) -> Self {
+        self.shutdown_token = token.child_token();
+        self
+    }
+
     /// Returns the shared HTTP client used by all downloads.
     ///
     /// This client is configured with connection pooling, TLS session caching,
     /// and any proxy settings from the manager configuration. Passing it to
-    /// [`Fetcher::with_client`] avoids the cost of rebuilding these resources
+    /// [`Fetcher::with_client`](crate::download::Fetcher::with_client) avoids the cost of rebuilding these resources
     /// per download.
     pub fn client(&self) -> &Arc<reqwest::Client> {
         &self.client
@@ -344,7 +355,7 @@ impl DownloadManager {
     ///
     /// # Returns
     ///
-    /// The download ID, usable with [`wait_for_completion`] and [`progress_stream`].
+    /// The download ID, usable with [`Self::wait_for_completion`] and [`Self::progress_stream`].
     pub async fn enqueue_range(
         &self,
         url: impl AsRef<str>,
@@ -400,33 +411,32 @@ impl DownloadManager {
     /// This method removes finished downloads from memory to prevent memory leaks.
     /// It should be called periodically or after downloads complete.
     pub async fn cleanup_finished(&self) {
-        tracing::debug!("⚙️ Cleaning up finished downloads");
-        let mut statuses = self.statuses.lock().await;
+        self.forget_finished(usize::MAX).await;
+    }
+
+    /// Removes up to `limit` finished downloads from the internal maps, oldest first.
+    ///
+    /// The recent ones are kept as long as possible: their status may still be asked for.
+    async fn forget_finished(&self, limit: usize) {
+        tracing::debug!(limit = limit, "⚙️ Cleaning up finished downloads");
+        let ids_to_remove = {
+            let mut statuses = self.statuses.lock().await;
+            let mut ids: Vec<u64> = statuses
+                .iter()
+                .filter(|(_, status)| is_terminal_status(status))
+                .map(|(id, _)| *id)
+                .collect();
+            ids.sort_unstable();
+            ids.truncate(limit);
+            for id in &ids {
+                statuses.remove(id);
+            }
+            ids
+        };
+
         let mut cancelled = self.cancelled.lock().await;
-
-        // Collect IDs to remove
-        let ids_to_remove: Vec<u64> = statuses
-            .iter()
-            .filter_map(|(id, status)| match status {
-                DownloadStatus::Completed | DownloadStatus::Failed { .. } | DownloadStatus::Canceled => Some(*id),
-                _ => None,
-            })
-            .collect();
-
-        // Remove from statuses and cancelled
         for id in &ids_to_remove {
-            statuses.remove(id);
             cancelled.remove(id);
-        }
-        drop(statuses);
-        drop(cancelled);
-
-        // Also clean task handles and progress counters for finished downloads
-        let mut tasks = self.tasks.lock().await;
-        let mut counters = self.progress_counters.lock().unwrap_or_else(|e| e.into_inner());
-        for id in &ids_to_remove {
-            tasks.remove(id);
-            counters.remove(id);
         }
     }
 
@@ -457,31 +467,35 @@ impl DownloadManager {
     pub async fn cancel(&self, id: u64) -> bool {
         tracing::debug!(download_id = id, "📥 Cancelling download");
 
-        {
-            self.cancelled.lock().await.insert(id);
-        }
-
-        // Clean up progress counters to prevent leaks
-        {
-            self.progress_counters.lock().unwrap().remove(&id);
-        }
+        let is_new_request = { self.cancelled.lock().await.insert(id) };
 
         // Check if the download is in progress
         let task_handle = { self.tasks.lock().await.remove(&id) };
         if let Some(handle) = task_handle {
+            // Already finished: the task must live on to announce its own outcome
+            if !self.finish_cancelled(id, "Cancelled by user").await {
+                return false;
+            }
             handle.abort();
-            self.mark_cancelled_and_emit(id, "Cancelled by user").await;
+            self.progress_counters.lock().unwrap().remove(&id);
             return true;
         }
 
         // Check if the download is in the queue
         if self.remove_from_queue(id).await {
-            self.mark_cancelled_and_emit(id, "Cancelled before download started")
-                .await;
+            return self.finish_cancelled(id, "Cancelled before download started").await;
+        }
+
+        // Just popped by the worker, which reads `cancelled` before starting the task
+        let status = self.get_status(id).await;
+        if is_new_request && matches!(status, Some(DownloadStatus::Queued | DownloadStatus::Canceled)) {
             return true;
         }
 
         // Not found — the ID was never enqueued or already completed
+        if is_new_request {
+            self.cancelled.lock().await.remove(&id);
+        }
         false
     }
 
@@ -518,10 +532,9 @@ impl DownloadManager {
         // the broadcast would be missed and the caller would block forever.
         let mut rx = self.completion_tx.subscribe();
 
-        // Now check if the download already completed
-        if let Some(status) = self.get_status(id).await
-            && is_terminal_status(&status)
-        {
+        // Now check if the download is unknown or already completed
+        let status = self.get_status(id).await?;
+        if is_terminal_status(&status) {
             return Some(status);
         }
 
@@ -621,15 +634,8 @@ impl DownloadManager {
         }
     }
 
-    async fn mark_cancelled_and_emit(&self, id: u64, reason: &str) {
-        let mut statuses = self.statuses.lock().await;
-        statuses.insert(id, DownloadStatus::Canceled);
-        drop(statuses);
-
-        self.emit_event(crate::events::DownloadEvent::DownloadCanceled {
-            download_id: id,
-            reason: reason.to_string(),
-        });
+    async fn finish_cancelled(&self, id: u64, reason: &str) -> bool {
+        finish_cancelled(&self.statuses, &self.completion_tx, &self.event_bus, id, reason).await
     }
 
     async fn remove_from_queue(&self, id: u64) -> bool {
@@ -647,7 +653,7 @@ impl DownloadManager {
         len_before > queue.len()
     }
 
-    async fn enqueue_internal(&self, url: String, destination: PathBuf, options: EnqueueOptions) -> u64 {
+    pub(crate) async fn enqueue_internal(&self, url: String, destination: PathBuf, options: EnqueueOptions) -> u64 {
         let mut id_guard = self.next_id.lock().await;
         let id = *id_guard;
         *id_guard += 1;
@@ -667,13 +673,7 @@ impl DownloadManager {
 
         tracing::debug!(id = id, url = url, destination = ?destination, priority = ?priority, "📥 Enqueuing download");
 
-        // Add the task to the queue
-        {
-            let mut queue = self.queue.lock().await;
-            queue.push(task);
-        }
-
-        // Update status
+        // Set the status before queueing, so it cannot overwrite the one set by the worker
         {
             let mut statuses = self.statuses.lock().await;
             statuses.insert(id, DownloadStatus::Queued);
@@ -686,6 +686,18 @@ impl DownloadManager {
             priority,
             output_path: destination,
         });
+
+        // Add the task to the queue
+        {
+            let mut queue = self.queue.lock().await;
+            // Read under the lock: past this point, the worker empties the queue on shutdown
+            if self.shutdown_token.is_cancelled() {
+                drop(queue);
+                self.finish_cancelled(id, SHUTDOWN_REASON).await;
+                return id;
+            }
+            queue.push(task);
+        }
 
         // Wake the single worker
         self.worker_notify.notify_one();
@@ -700,7 +712,7 @@ impl DownloadManager {
             };
 
             if status_count > self.config.cleanup_threshold {
-                self.cleanup_finished().await;
+                self.forget_finished(status_count - self.config.cleanup_threshold).await;
             }
         }
 
@@ -745,11 +757,10 @@ impl DownloadManager {
         tokio::spawn(run_worker_loop(ctx));
     }
 
-    /// Shuts down the worker task gracefully.
+    /// Stops all downloads, active and queued. They end as [`DownloadStatus::Canceled`].
     ///
-    /// # Returns
-    ///
-    /// Nothing. After calling this, no new tasks will be processed.
+    /// Partial files are kept, so that the same downloads can be resumed later. A download enqueued
+    /// after this call is canceled at once.
     pub fn shutdown(&self) {
         self.shutdown_token.cancel();
     }
@@ -773,22 +784,7 @@ impl Default for DownloadManager {
 impl Drop for DownloadManager {
     fn drop(&mut self) {
         self.shutdown_token.cancel();
-
-        // Abort all in-flight download tasks to prevent resource leaks
-        if let Ok(tasks) = self.tasks.try_lock() {
-            for handle in tasks.values() {
-                handle.abort();
-            }
-        }
     }
-}
-
-/// Returns `true` when `status` is a terminal state (no further transitions possible).
-fn is_terminal_status(status: &DownloadStatus) -> bool {
-    matches!(
-        status,
-        DownloadStatus::Completed | DownloadStatus::Failed { .. } | DownloadStatus::Canceled
-    )
 }
 
 /// All state captured by the background worker task.
@@ -811,59 +807,67 @@ struct WorkerLoopCtx {
 
 /// Runs the worker drain loop: processes queued tasks until empty, then sleeps.
 async fn run_worker_loop(ctx: WorkerLoopCtx) {
+    process_queue(&ctx).await;
+
+    tracing::debug!("🛑 Worker shutting down");
+    let abandoned = std::mem::take(&mut *ctx.queue.lock().await);
+    for task in abandoned {
+        finish_cancelled(
+            &ctx.statuses,
+            &ctx.completion_tx,
+            &ctx.event_bus,
+            task.id,
+            SHUTDOWN_REASON,
+        )
+        .await;
+    }
+}
+
+/// Starts the queued downloads as slots become free, until the shutdown.
+///
+/// Only the waits are interrupted: a task taken from the queue is always handed over.
+async fn process_queue(ctx: &WorkerLoopCtx) {
     loop {
-        if ctx.shutdown.is_cancelled() {
-            tracing::debug!("🛑 Worker shutting down");
+        let permit = ctx.shutdown.run_until_cancelled(ctx.semaphore.clone().acquire_owned());
+        let Some(Ok(permit)) = permit.await else {
             return;
-        }
+        };
 
-        // --- Drain phase: process tasks until the queue is empty ---
-        loop {
-            let permit = match ctx.semaphore.clone().acquire_owned().await {
-                Ok(p) => p,
-                Err(_) => return, // Semaphore closed; shut down
-            };
-
-            let Some(task) = ctx.queue.lock().await.pop() else {
-                drop(permit);
-                break; // Queue empty — exit drain loop
-            };
-
-            tracing::debug!(
-                task_id = task.id,
-                url = %task.url,
-                destination = ?task.destination,
-                priority = ?task.priority,
-                "⚙️ Popped task from download queue"
-            );
-
-            let worker_ctx = WorkerContext {
-                statuses: ctx.statuses.clone(),
-                tasks: ctx.tasks.clone(),
-                cancelled: ctx.cancelled.clone(),
-                completion_tx: ctx.completion_tx.clone(),
-                event_bus: ctx.event_bus.clone(),
-                progress_counters: ctx.progress_counters.clone(),
-            };
-            process_queued_task(
-                task,
-                &ctx.config,
-                &ctx.shared_client,
-                permit,
-                ctx.progress_tx.clone(),
-                worker_ctx,
-            )
-            .await;
-        }
-
-        // Queue drained — wait for the next enqueue signal or shutdown
-        tokio::select! {
-            _ = ctx.notify.notified() => {}
-            _ = ctx.shutdown.cancelled() => {
-                tracing::debug!("🛑 Worker shutting down");
+        let task = ctx.queue.lock().await.pop();
+        let Some(task) = task else {
+            drop(permit);
+            if ctx.shutdown.run_until_cancelled(ctx.notify.notified()).await.is_none() {
                 return;
             }
-        }
+            continue;
+        };
+
+        tracing::debug!(
+            task_id = task.id,
+            url = %task.url,
+            destination = ?task.destination,
+            priority = ?task.priority,
+            "⚙️ Popped task from download queue"
+        );
+
+        let worker_ctx = WorkerContext {
+            statuses: ctx.statuses.clone(),
+            tasks: ctx.tasks.clone(),
+            cancelled: ctx.cancelled.clone(),
+            completion_tx: ctx.completion_tx.clone(),
+            event_bus: ctx.event_bus.clone(),
+            progress_counters: ctx.progress_counters.clone(),
+            shutdown: ctx.shutdown.clone(),
+        };
+        process_queued_task(
+            task,
+            &ctx.config,
+            &ctx.shared_client,
+            permit,
+            ctx.progress_tx.clone(),
+            worker_ctx,
+        )
+        .await;
     }
 }
 
@@ -890,7 +894,12 @@ async fn process_queued_task(
     progress_tx: broadcast::Sender<ProgressUpdate>,
     ctx: WorkerContext,
 ) {
+    // Held until the handle is stored, so that `cancel` either aborts the task or is seen here
+    let tasks = Arc::clone(&ctx.tasks);
+    let mut tasks = tasks.lock().await;
     if ctx.cancelled.lock().await.contains(&task.id) {
+        let reason = "Cancelled before download started";
+        finish_cancelled(&ctx.statuses, &ctx.completion_tx, &ctx.event_bus, task.id, reason).await;
         return; // permit drops automatically
     }
 
@@ -912,28 +921,7 @@ async fn process_queued_task(
         },
     );
 
-    let fetcher = match prepare_task_fetcher(&task, config, client) {
-        Ok(f) => f,
-        Err(e) => {
-            let reason = e.to_string();
-            ctx.statuses
-                .lock()
-                .await
-                .insert(task.id, DownloadStatus::Failed { reason: reason.clone() });
-            emit_bus_event(
-                &ctx.event_bus,
-                crate::events::DownloadEvent::DownloadFailed {
-                    download_id: task.id,
-                    url: task.url.clone(),
-                    error: reason.clone(),
-                    retry_count: 0,
-                },
-            );
-            let _ = ctx.completion_tx.send((task.id, DownloadStatus::Failed { reason }));
-            return;
-        }
-    };
-
+    let fetcher = prepare_task_fetcher(&task, config, client);
     let fetcher = fetcher.with_progress_callback(build_progress_callback(
         task.id,
         &ctx.progress_counters,
@@ -943,7 +931,6 @@ async fn process_queued_task(
     ));
 
     let task_id = task.id;
-    let tasks = ctx.tasks.clone(); // clone before ctx is moved into run_download_task
     let handle = tokio::spawn(run_download_task(
         task_id,
         task.url.clone(),
@@ -953,5 +940,5 @@ async fn process_queued_task(
         task.available_at,
         ctx,
     ));
-    tasks.lock().await.insert(task_id, handle);
+    tasks.insert(task_id, handle);
 }

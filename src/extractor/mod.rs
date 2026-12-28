@@ -138,7 +138,7 @@ pub trait ExtractorBase: VideoExtractor {
     /// Fetch and parse video metadata.
     async fn fetch_video_metadata(&self, url: &str) -> Result<Video> {
         let mut args = self.build_base_args();
-        args.push(url.to_string());
+        push_url(&mut args, url);
         execute_and_parse_video(self.executable_path(), &args, self.timeout()).await
     }
 
@@ -146,7 +146,7 @@ pub trait ExtractorBase: VideoExtractor {
     async fn fetch_playlist_metadata(&self, url: &str) -> Result<Playlist> {
         let mut args = self.build_base_args();
         args.push("--flat-playlist".to_string());
-        args.push(url.to_string());
+        push_url(&mut args, url);
         execute_and_parse_playlist(self.executable_path(), &args, self.timeout()).await
     }
 
@@ -202,6 +202,12 @@ pub trait ExtractorBase: VideoExtractor {
         }
         result
     }
+}
+
+/// Appends the URL after `--`, so that a URL starting with a dash is never read as an option.
+pub(crate) fn push_url(args: &mut Vec<String>, url: &str) {
+    args.push("--".to_string());
+    args.push(url.to_string());
 }
 
 /// Implements [`ExtractorConfig`] for a struct with `args: Vec<String>` and `timeout: Duration` fields.
@@ -310,7 +316,12 @@ pub async fn execute_and_parse_playlist(
     args: &[String],
     timeout: Duration,
 ) -> Result<Playlist> {
-    let playlist: Playlist = execute_and_parse(executable_path, args, timeout, "playlist").await?;
+    let mut playlist: Playlist = execute_and_parse(executable_path, args, timeout, "playlist").await?;
+
+    // Flat playlists carry no index, and output patterns need distinct ones
+    for (position, entry) in playlist.entries.iter_mut().enumerate() {
+        entry.index.get_or_insert(position + 1);
+    }
 
     tracing::debug!(
         playlist_id = %playlist.id,

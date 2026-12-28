@@ -35,7 +35,6 @@ pub(super) struct CompletedDownload {
     pub duration: Option<Duration>,
     pub queue_wait: Option<Duration>,
     pub peak_speed: f64,
-    pub retry_count: u32,
 }
 
 /// All mutable state maintained by the tracker, held behind an `RwLock`.
@@ -50,7 +49,6 @@ pub(super) struct StatsInner {
     pub canceled: u64,
     pub queued: u64,
     pub total_bytes: u64,
-    pub total_retries: u64,
     pub total_download_duration: Duration,
 
     // per-download live state
@@ -86,7 +84,6 @@ impl StatsInner {
             canceled: 0,
             queued: 0,
             total_bytes: 0,
-            total_retries: 0,
             total_download_duration: Duration::ZERO,
             in_progress: HashMap::new(),
             history: VecDeque::new(),

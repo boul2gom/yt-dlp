@@ -4,10 +4,8 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use tar::Archive;
 use tokio::fs::{File, OpenOptions};
 use uuid::Uuid;
-use xz2::read::XzDecoder;
 use zip::ZipArchive;
 
 use crate::error::{Error, Result};
@@ -367,49 +365,6 @@ pub async fn extract_zip(zip_path: impl Into<PathBuf>, destination: impl Into<Pa
     Ok(())
 }
 
-/// Extracts a tar.xz file to the given destination.
-///
-/// # Arguments
-///
-/// * `tar_path` - The path to the tar.xz file.
-/// * `destination` - The path to extract the tar.xz file to.
-pub async fn extract_tar_xz(tar_path: impl Into<PathBuf>, destination: impl Into<PathBuf>) -> Result<()> {
-    let tar_path: PathBuf = tar_path.into();
-    let destination: PathBuf = destination.into();
-
-    tracing::debug!(
-        tar_path = ?tar_path,
-        destination = ?destination,
-        "⚙️ Extracting tar.xz file"
-    );
-
-    let tar_path_for_tracing = tar_path.clone();
-    let destination_for_tracing = destination.clone();
-
-    tokio::task::spawn_blocking(move || {
-        let file = std::fs::File::open(&tar_path).map_err(|e| Error::io_with_path("open tar.xz file", &tar_path, e))?;
-
-        let decompressor = XzDecoder::new(file);
-        let mut archive = Archive::new(decompressor);
-
-        archive
-            .unpack(&destination)
-            .map_err(|e| Error::io_with_path("unpack tar.xz archive", &destination, e))?;
-
-        Ok::<_, Error>(())
-    })
-    .await
-    .map_err(|e| Error::runtime("extract tar.xz archive", e))??;
-
-    tracing::debug!(
-        tar_path = ?tar_path_for_tracing,
-        destination = ?destination_for_tracing,
-        "✅ Tar.xz file extracted successfully"
-    );
-
-    Ok(())
-}
-
 /// Sets the executable bit on the given file.
 ///
 /// # Arguments
@@ -455,43 +410,47 @@ pub fn random_filename(length: usize) -> String {
     uuid.chars().take(length).collect()
 }
 
-use std::sync::LazyLock;
+/// Copies a file, replacing `destination` only once the copy is complete.
+///
+/// Safe even when both paths designate the same file: a plain copy would empty it.
+///
+/// # Arguments
+///
+/// * `source` - The file to copy.
+/// * `destination` - Where to put the copy. Its parent directory must exist.
+///
+/// # Errors
+///
+/// Returns an error if the source cannot be read or the destination cannot be written.
+pub async fn copy_file(source: &Path, destination: &Path) -> Result<()> {
+    tracing::debug!(source = ?source, destination = ?destination, "📂 Copying file");
 
-use regex::Regex;
+    let mut temp = TempFileGuard::new(create_temp_path(destination, "copy"));
+    tokio::fs::copy(source, temp.path()).await?;
+    tokio::fs::rename(temp.path(), destination).await?;
+    temp.disarm();
 
-static VIDEO_ID_REGEX_1: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:video|audio)-([a-zA-Z0-9_-]{11})").expect("Invalid regex"));
-static VIDEO_ID_REGEX_2: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"([a-zA-Z0-9_-]{11})\.[a-zA-Z0-9]+$").expect("Invalid regex"));
-static VIDEO_ID_REGEX_3: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[a-zA-Z0-9_-]{11}").expect("Invalid regex"));
+    Ok(())
+}
 
-/// Extracts a potential video ID from a filename.
-pub fn extract_video_id(filename: &str) -> Option<String> {
-    // Pattern 1: filename contains "video-[ID]" or "audio-[ID]"
-    if let Some(captures) = VIDEO_ID_REGEX_1.captures(filename)
-        && let Some(id) = captures.get(1)
-    {
-        return Some(id.as_str().to_string());
+/// Moves a file, including to another filesystem.
+///
+/// # Arguments
+///
+/// * `source` - The file to move.
+/// * `destination` - Where to move it. Its parent directory must exist.
+///
+/// # Errors
+///
+/// Returns an error if the file can be neither renamed nor copied.
+pub async fn move_file(source: &Path, destination: &Path) -> Result<()> {
+    if tokio::fs::rename(source, destination).await.is_ok() {
+        return Ok(());
     }
 
-    // Pattern 2: filename contains "[ID].mp4" or "[ID].mp3", etc.
-    if let Some(captures) = VIDEO_ID_REGEX_2.captures(filename)
-        && let Some(id) = captures.get(1)
-    {
-        return Some(id.as_str().to_string());
-    }
-
-    // Pattern 3: if the name directly contains a YouTube ID (11 characters)
-    if let Some(captures) = VIDEO_ID_REGEX_3.captures(filename)
-        && let Some(id) = captures.get(0)
-    {
-        let id_str = id.as_str();
-        if id_str.len() == 11 {
-            return Some(id_str.to_string());
-        }
-    }
-
-    None
+    copy_file(source, destination).await?;
+    tokio::fs::remove_file(source).await?;
+    Ok(())
 }
 
 /// Removes a temporary file and logs any errors.
@@ -508,7 +467,9 @@ pub async fn remove_temp_file(file_path: impl Into<PathBuf>) -> bool {
     let file_path: PathBuf = file_path.into();
     let result = tokio::fs::remove_file(&file_path).await;
 
-    if let Err(ref e) = result {
+    if let Err(ref e) = result
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
         tracing::warn!(path = ?file_path, error = %e, "Failed to remove temporary file");
     }
 

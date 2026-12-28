@@ -227,7 +227,7 @@ impl Executor {
 
         let mut command = tokio::process::Command::new(&self.executable_path);
         command.stdin(std::process::Stdio::piped());
-        command.stdout(std::process::Stdio::piped());
+        command.stdout(std::process::Stdio::null());
         command.stderr(std::process::Stdio::piped());
 
         #[cfg(target_os = "windows")]
@@ -238,7 +238,15 @@ impl Executor {
 
         command.args(&self.args);
 
-        let child = command.spawn()?;
+        let mut child = command.spawn()?;
+        let stdin = child.stdin.take();
+        let stderr = child.stderr.take().map(|mut stderr| {
+            tokio::spawn(async move {
+                let mut bytes = Vec::new();
+                let _ = stderr.read_to_end(&mut bytes).await;
+                String::from_utf8_lossy(&bytes).into_owned()
+            })
+        });
 
         tracing::debug!(
             executable = ?self.executable_path,
@@ -246,7 +254,7 @@ impl Executor {
             "✅ Streaming process spawned"
         );
 
-        Ok(StreamingProcess { child })
+        Ok(StreamingProcess { child, stdin, stderr })
     }
     // LCOV_EXCL_STOP
 }
@@ -258,7 +266,14 @@ impl Executor {
 #[cfg(feature = "live-recording")]
 pub struct StreamingProcess {
     child: tokio::process::Child,
+    /// Kept apart from `child`, whose `wait` would close it.
+    stdin: Option<tokio::process::ChildStdin>,
+    stderr: Option<tokio::task::JoinHandle<String>>,
 }
+
+/// Time left to FFmpeg to finish its file once asked to quit.
+#[cfg(feature = "live-recording")]
+const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[cfg(feature = "live-recording")]
 impl StreamingProcess {
@@ -266,17 +281,24 @@ impl StreamingProcess {
     ///
     /// # Errors
     ///
-    /// Returns an error if writing to stdin or waiting fails.
+    /// Returns an error if the process does not exit in time or waiting fails.
     pub async fn stop(&mut self) -> Result<ProcessOutput> {
         tracing::info!("📥 Stopping streaming process gracefully (stdin q)");
 
-        if let Some(stdin) = self.child.stdin.as_mut() {
+        if let Some(mut stdin) = self.stdin.take() {
             // Ignore write errors (process may have already exited)
             let _ = stdin.write_all(b"q").await;
             let _ = stdin.flush().await;
         }
 
-        self.wait().await
+        tokio::time::timeout(STOP_TIMEOUT, self.wait())
+            .await
+            .unwrap_or_else(|_| {
+                Err(crate::error::Error::Timeout {
+                    operation: "stopping streaming process".to_string(),
+                    duration: STOP_TIMEOUT,
+                })
+            })
     }
 
     /// Forcefully kills the process.
@@ -296,25 +318,22 @@ impl StreamingProcess {
     ///
     /// Returns an error if waiting for the process fails.
     pub async fn wait(&mut self) -> Result<ProcessOutput> {
-        // Read stderr before waiting (stdout may be large for recordings)
-        let mut stderr_buf = String::new();
-        if let Some(stderr) = self.child.stderr.take() {
-            let mut reader = tokio::io::BufReader::new(stderr);
-            let _ = reader.read_to_string(&mut stderr_buf).await;
-        }
-
         let status = self.child.wait().await?;
+        let stderr = match self.stderr.take() {
+            Some(reader) => reader.await.unwrap_or_default(),
+            None => String::new(),
+        };
         let code = status.code().unwrap_or(-1);
 
         tracing::debug!(
             exit_code = code,
-            stderr_len = stderr_buf.len(),
+            stderr_len = stderr.len(),
             "📥 Streaming process exited"
         );
 
         Ok(ProcessOutput {
             stdout: String::new(),
-            stderr: stderr_buf,
+            stderr,
             code,
         })
     }

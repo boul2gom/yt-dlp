@@ -7,6 +7,9 @@ use std::time::Duration;
 
 use crate::error::{Error, Result};
 
+/// Number of stderr characters shown in the log when a command fails.
+const STDERR_PREVIEW_CHARS: usize = 100;
+
 /// Represents the output of a process.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProcessOutput {
@@ -105,6 +108,8 @@ async fn execute_command_internal(
     );
 
     let mut command = tokio::process::Command::new(&executable_path);
+    // The caller cannot answer a prompt, and a dropped future must not leave the process running
+    command.stdin(std::process::Stdio::null()).kill_on_drop(true);
 
     // Configure stdout: either pipe (memory) or file
     if let Some(path) = &output_path {
@@ -240,11 +245,7 @@ async fn execute_command_internal(
     tracing::warn!(
         executable = ?executable_path,
         exit_code = code,
-        stderr_preview = if stderr.len() > 100 {
-            &stderr[..100]
-        } else {
-            &stderr
-        },
+        stderr_preview = %stderr.chars().take(STDERR_PREVIEW_CHARS).collect::<String>(),
         "⚙️ Command execution failed"
     );
 

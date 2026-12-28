@@ -438,7 +438,7 @@ impl Downloader {
     #[cfg(feature = "statistics")]
     /// Returns a reference to the statistics tracker.
     ///
-    /// Call [`stats::StatisticsTracker::snapshot`] to obtain aggregate metrics for all
+    /// Call [`StatisticsTracker::snapshot`](crate::stats::StatisticsTracker::snapshot) to obtain aggregate metrics for all
     /// downloads and metadata fetches that have occurred since the tracker was created.
     ///
     /// # Examples
@@ -552,7 +552,7 @@ impl Downloader {
     /// ```
     pub async fn register_webhook(&mut self, config: events::WebhookConfig) {
         tracing::debug!(
-            url = config.url(),
+            webhook = %config,
             has_delivery = self.webhook_delivery.is_some(),
             "🔔 Registering webhook"
         );

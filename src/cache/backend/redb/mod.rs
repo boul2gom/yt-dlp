@@ -29,14 +29,18 @@ pub(crate) const PLAYLIST_URL_INDEX: TableDefinition<&str, &str> = TableDefiniti
 pub(crate) const FILES: TableDefinition<&str, &[u8]> = TableDefinition::new("files");
 pub(crate) const THUMBNAILS: TableDefinition<&str, &[u8]> = TableDefinition::new("thumbnails");
 
-pub(crate) use super::{DEFAULT_FILE_TTL, DEFAULT_PLAYLIST_TTL, DEFAULT_VIDEO_TTL, copy_to_cache, url_hash};
+pub(crate) use super::{
+    DEFAULT_FILE_TTL, DEFAULT_PLAYLIST_TTL, DEFAULT_VIDEO_TTL, cached_copy_path, copy_to_cache, url_hash,
+};
 
-/// Clean expired entries from a redb table, removing associated files on disk.
+/// Clean expired entries from a redb table, removing associated files on disk and the URLs that
+/// `url_index` associates with missing entries.
 pub(crate) fn clean_redb_table(
     db: &Database,
     table_def: TableDefinition<&str, &[u8]>,
     ttl: u64,
     cache_dir: &Path,
+    url_index: Option<TableDefinition<&str, &str>>,
     label: &str,
 ) -> Result<()> {
     let txn = db
@@ -63,8 +67,8 @@ pub(crate) fn clean_redb_table(
         let relative_path = json_val.get("relative_path").and_then(|v| v.as_str());
 
         if is_expired(cached_at, ttl) {
-            if let Some(rel) = relative_path {
-                let _ = std::fs::remove_file(cache_dir.join(rel));
+            if let Some(path) = relative_path.and_then(|rel| cached_copy_path(cache_dir, rel)) {
+                let _ = std::fs::remove_file(path);
             }
             expired.push(key);
         }
@@ -80,6 +84,18 @@ pub(crate) fn clean_redb_table(
                 .remove(key.as_str())
                 .map_err(|e| crate::error::Error::database(format!("remove expired {label}"), e))?;
         }
+    }
+
+    if let Some(url_index) = url_index {
+        let table = txn
+            .open_table(table_def)
+            .map_err(|e| crate::error::Error::database(format!("open {label} table"), e))?;
+        let mut index = txn
+            .open_table(url_index)
+            .map_err(|e| crate::error::Error::database(format!("open {label} url index"), e))?;
+        index
+            .retain(|_, id| matches!(table.get(id), Ok(Some(_))))
+            .map_err(|e| crate::error::Error::database(format!("clean {label} url index"), e))?;
     }
 
     txn.commit()

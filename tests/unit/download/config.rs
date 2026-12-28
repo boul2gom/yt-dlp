@@ -14,7 +14,6 @@ fn speed_profile_conservative_values() {
     assert_eq!(profile.max_concurrent_downloads(), 3);
     assert_eq!(profile.segment_size(), 5 * 1024 * 1024);
     assert_eq!(profile.parallel_segments(), 4);
-    assert_eq!(profile.max_buffer_size(), 10 * 1024 * 1024);
 }
 
 #[test]
@@ -23,7 +22,6 @@ fn speed_profile_balanced_values() {
     assert_eq!(profile.max_concurrent_downloads(), 4);
     assert_eq!(profile.segment_size(), 8 * 1024 * 1024);
     assert_eq!(profile.parallel_segments(), 5);
-    assert_eq!(profile.max_buffer_size(), 20 * 1024 * 1024);
 }
 
 #[test]
@@ -32,7 +30,6 @@ fn speed_profile_aggressive_values() {
     assert_eq!(profile.max_concurrent_downloads(), 6);
     assert_eq!(profile.segment_size(), 10 * 1024 * 1024);
     assert_eq!(profile.parallel_segments(), 6);
-    assert_eq!(profile.max_buffer_size(), 30 * 1024 * 1024);
 }
 
 #[test]
@@ -45,41 +42,6 @@ fn speed_profile_display() {
     assert_eq!(format!("{}", SpeedProfile::Conservative), "Conservative");
     assert_eq!(format!("{}", SpeedProfile::Balanced), "Balanced");
     assert_eq!(format!("{}", SpeedProfile::Aggressive), "Aggressive");
-}
-
-#[test]
-fn speed_profile_optimal_segments_small_file() {
-    let profile = SpeedProfile::Balanced;
-    let segment_size = 8 * 1024 * 1024;
-    // 5MB file = 1 segment total
-    let result = profile.calculate_optimal_segments(5 * 1024 * 1024, segment_size as u64);
-    assert_eq!(result, 1);
-}
-
-#[test]
-fn speed_profile_optimal_segments_medium_file() {
-    let profile = SpeedProfile::Balanced;
-    let segment_size = 8 * 1024 * 1024;
-    // 200MB file
-    let result = profile.calculate_optimal_segments(200 * 1024 * 1024, segment_size as u64);
-    assert!(result > 1);
-    assert!(result <= 20);
-}
-
-#[test]
-fn speed_profile_optimal_segments_large_file() {
-    let profile = SpeedProfile::Aggressive;
-    let segment_size = 10 * 1024 * 1024;
-    // 3GB file
-    let result = profile.calculate_optimal_segments(3 * 1024 * 1024 * 1024, segment_size as u64);
-    assert!(result <= 24);
-}
-
-#[test]
-fn speed_profile_max_parallel_large_files() {
-    assert_eq!(SpeedProfile::Conservative.max_parallel_segments_for_large_files(), 16);
-    assert_eq!(SpeedProfile::Balanced.max_parallel_segments_for_large_files(), 20);
-    assert_eq!(SpeedProfile::Aggressive.max_parallel_segments_for_large_files(), 24);
 }
 
 #[test]
@@ -159,6 +121,7 @@ fn download_status_display() {
     assert!(format!("{}", downloading).contains("500"));
     let failed = DownloadStatus::Failed {
         reason: "timeout".to_string(),
+        http_status: None,
     };
     assert!(format!("{}", failed).contains("timeout"));
 }

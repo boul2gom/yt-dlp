@@ -48,6 +48,17 @@ pub fn assert_file_exists(path: &Path) {
     assert!(path.exists(), "Expected file to exist: {}", path.display());
 }
 
+/// Assert a downloaded file is identical to a media fixture.
+pub fn assert_same_as_fixture(path: &Path, fixture: &str) {
+    let content = std::fs::read(path).unwrap_or_else(|e| panic!("Cannot read {}: {}", path.display(), e));
+    assert!(
+        content == super::fixtures::load_media_bytes(fixture),
+        "{} ({} bytes) differs from {fixture}",
+        path.display(),
+        content.len()
+    );
+}
+
 /// Assert a file has a size strictly greater than `min_bytes`.
 pub fn assert_file_size_gt(path: &Path, min_bytes: u64) {
     let metadata = std::fs::metadata(path).unwrap_or_else(|e| panic!("Cannot stat {}: {}", path.display(), e));

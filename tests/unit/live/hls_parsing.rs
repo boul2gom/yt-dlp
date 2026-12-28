@@ -8,6 +8,7 @@ fn hls_segment_display() {
         url: "https://example.com/seg0.ts".to_string(),
         duration: 6.0,
         sequence: 42,
+        init_url: None,
     };
     let display = format!("{}", segment);
     assert!(display.contains("seq=42"));
@@ -20,6 +21,7 @@ fn hls_segment_clone() {
         url: "https://example.com/seg0.ts".to_string(),
         duration: 6.0,
         sequence: 0,
+        init_url: None,
     };
     let cloned = segment.clone();
     assert_eq!(segment.url, cloned.url);
@@ -39,11 +41,13 @@ fn hls_playlist_display() {
                 url: "https://example.com/seg100.ts".to_string(),
                 duration: 6.0,
                 sequence: 100,
+                init_url: None,
             },
             HlsSegment {
                 url: "https://example.com/seg101.ts".to_string(),
                 duration: 6.0,
                 sequence: 101,
+                init_url: None,
             },
         ],
         is_endlist: false,

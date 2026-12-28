@@ -40,8 +40,6 @@ pub struct DownloadStats {
     pub queued: u64,
     /// Sum of bytes transferred across all completed downloads.
     pub total_bytes: u64,
-    /// Total number of retry attempts across all downloads.
-    pub total_retries: u64,
     /// Cumulative wall-clock time spent downloading (completed downloads only).
     pub total_duration: Duration,
     /// Average duration per completed download, or `None` if no downloads finished yet.
@@ -97,8 +95,6 @@ pub struct DownloadSnapshot {
     pub queue_wait: Option<Duration>,
     /// Peak speed observed during this download, in bytes per second.
     pub peak_speed_bytes_per_sec: f64,
-    /// Number of retry attempts for this download.
-    pub retry_count: u32,
 }
 
 /// Terminal outcome of a single completed download.

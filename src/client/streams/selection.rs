@@ -33,7 +33,7 @@ pub trait VideoSelection {
 
     /// Returns the worst video format available.
     ///
-    /// Uses the same sorting criteria as [`best_video_format`] but returns the lowest-ranked.
+    /// Uses the same sorting criteria as [`Self::best_video_format`] but returns the lowest-ranked.
     ///
     /// # Returns
     ///
@@ -42,7 +42,7 @@ pub trait VideoSelection {
 
     /// Returns the worst audio format available.
     ///
-    /// Uses the same sorting criteria as [`best_audio_format`] but returns the lowest-ranked.
+    /// Uses the same sorting criteria as [`Self::best_audio_format`] but returns the lowest-ranked.
     ///
     /// # Returns
     ///
@@ -106,6 +106,19 @@ pub trait VideoSelection {
     ///
     /// The best-matching audio format, or `None` if no audio formats exist.
     fn select_audio_format(&self, quality: AudioQuality, codec: AudioCodecPreference) -> Option<&Format>;
+
+    /// Selects a format holding both image and sound, like
+    /// [`select_video_format`](Self::select_video_format).
+    ///
+    /// # Arguments
+    ///
+    /// * `quality` - The desired video quality level.
+    /// * `codec` - The preferred video codec.
+    ///
+    /// # Returns
+    ///
+    /// The best-matching format, or `None` if image and sound are only available separately.
+    fn select_combined_format(&self, quality: VideoQuality, codec: VideoCodecPreference) -> Option<&Format>;
 
     /// Returns all storyboard formats, ordered from best to worst quality.
     ///
@@ -202,16 +215,7 @@ impl VideoSelection for Video {
     /// Returns the worst audio format available.
     /// Formats sorting : "quality", "audio bitrate", "sample rate", "audio channels"
     fn worst_audio_format(&self) -> Option<&Format> {
-        tracing::debug!(
-            video_id = %self.id,
-            format_count = self.formats.len(),
-            "🧩 Selecting worst audio format"
-        );
-
-        self.formats
-            .iter()
-            .filter(|f| f.is_audio())
-            .min_by(|a, b| self.compare_audio_formats(a, b))
+        self.select_audio_format(AudioQuality::Worst, AudioCodecPreference::Any)
     }
 
     /// Compares two video formats.
@@ -306,48 +310,13 @@ impl VideoSelection for Video {
             "🧩 Selecting video format with preferences"
         );
 
-        let video_formats: Vec<&Format> = self.formats.iter().filter(|f| f.is_video()).collect();
-        if video_formats.is_empty() {
-            return None;
-        }
+        let video_formats = self.formats.iter().filter(|f| f.is_video()).collect();
+        self.pick_video_format(video_formats, quality, codec)
+    }
 
-        // Single-pass codec filter; fall back to all video formats if none match
-        let filtered: Vec<&Format>;
-        let active: &[&Format] = if codec == VideoCodecPreference::Any {
-            &video_formats
-        } else {
-            filtered = video_formats
-                .iter()
-                .copied()
-                .filter(|f| {
-                    f.codec_info
-                        .video_codec
-                        .as_ref()
-                        .is_some_and(|c| matches_video_codec(c, &codec))
-                })
-                .collect();
-            if filtered.is_empty() {
-                tracing::warn!(
-                    video_id = %self.id,
-                    codec = ?codec,
-                    "Requested video codec not available, falling back to all formats"
-                );
-                &video_formats
-            } else {
-                &filtered
-            }
-        };
-
-        // Select based on quality preference
-        match quality {
-            VideoQuality::Best => active.iter().copied().max_by(|a, b| self.compare_video_formats(a, b)),
-            VideoQuality::Worst => active.iter().copied().min_by(|a, b| self.compare_video_formats(a, b)),
-            VideoQuality::High => select_closest_video_height(active.iter().copied(), 1080, self),
-            VideoQuality::Medium => select_closest_video_height(active.iter().copied(), 720, self),
-            VideoQuality::Low => select_closest_video_height(active.iter().copied(), 480, self),
-            VideoQuality::CustomHeight(height) => select_closest_video_height(active.iter().copied(), height, self),
-            VideoQuality::CustomWidth(width) => select_closest_video_width(active.iter().copied(), width, self),
-        }
+    fn select_combined_format(&self, quality: VideoQuality, codec: VideoCodecPreference) -> Option<&Format> {
+        let formats = self.formats.iter().filter(|f| f.format_type().is_audio_and_video());
+        self.pick_video_format(in_preferred_language(formats), quality, codec)
     }
 
     /// Selects an audio format based on quality preference and codec preference.
@@ -360,7 +329,7 @@ impl VideoSelection for Video {
             "🧩 Selecting audio format with preferences"
         );
 
-        let audio_formats: Vec<&Format> = self.formats.iter().filter(|f| f.is_audio()).collect();
+        let audio_formats = in_preferred_language(self.formats.iter().filter(|f| f.is_audio()));
         if audio_formats.is_empty() {
             return None;
         }
@@ -466,6 +435,68 @@ impl VideoSelection for Video {
     }
 }
 
+impl Video {
+    /// Picks a format among `video_formats` by codec, then quality.
+    fn pick_video_format<'a>(
+        &self,
+        video_formats: Vec<&'a Format>,
+        quality: VideoQuality,
+        codec: VideoCodecPreference,
+    ) -> Option<&'a Format> {
+        if video_formats.is_empty() {
+            return None;
+        }
+
+        // Single-pass codec filter; fall back to all video formats if none match
+        let filtered: Vec<&Format>;
+        let active: &[&Format] = if codec == VideoCodecPreference::Any {
+            &video_formats
+        } else {
+            filtered = video_formats
+                .iter()
+                .copied()
+                .filter(|f| {
+                    f.codec_info
+                        .video_codec
+                        .as_ref()
+                        .is_some_and(|c| matches_video_codec(c, &codec))
+                })
+                .collect();
+            if filtered.is_empty() {
+                tracing::warn!(
+                    video_id = %self.id,
+                    codec = ?codec,
+                    "Requested video codec not available, falling back to all formats"
+                );
+                &video_formats
+            } else {
+                &filtered
+            }
+        };
+
+        // Select based on quality preference
+        match quality {
+            VideoQuality::Best => active.iter().copied().max_by(|a, b| self.compare_video_formats(a, b)),
+            VideoQuality::Worst => active.iter().copied().min_by(|a, b| self.compare_video_formats(a, b)),
+            VideoQuality::High => select_closest_video_height(active.iter().copied(), 1080, self),
+            VideoQuality::Medium => select_closest_video_height(active.iter().copied(), 720, self),
+            VideoQuality::Low => select_closest_video_height(active.iter().copied(), 480, self),
+            VideoQuality::CustomHeight(height) => select_closest_video_height(active.iter().copied(), height, self),
+            VideoQuality::CustomWidth(width) => select_closest_video_width(active.iter().copied(), width, self),
+        }
+    }
+}
+
+/// Keeps the formats in the language the site prefers, normally the original one.
+///
+/// Quality must only be compared between them, or a dubbed track could win.
+fn in_preferred_language<'a>(formats: impl Iterator<Item = &'a Format>) -> Vec<&'a Format> {
+    let mut formats: Vec<&Format> = formats.collect();
+    let preferred = formats.iter().map(|f| f.language_preference.unwrap_or(0)).max();
+    formats.retain(|f| Some(f.language_preference.unwrap_or(0)) == preferred);
+    formats
+}
+
 /// Selects the video format with the closest height to the target
 ///
 /// # Arguments
@@ -495,7 +526,7 @@ where
             let b_diff = b.video_resolution.height.unwrap_or(0).saturating_sub(target_height);
 
             // Compare difference then quality
-            a_diff.cmp(&b_diff).then_with(|| video.compare_video_formats(a, b))
+            a_diff.cmp(&b_diff).then_with(|| video.compare_video_formats(b, a))
         });
 
     if let Some(closest) = closest_above {
@@ -541,7 +572,7 @@ where
             let b_diff = b.video_resolution.width.unwrap_or(0).saturating_sub(target_width);
 
             // Compare difference then quality
-            a_diff.cmp(&b_diff).then_with(|| video.compare_video_formats(a, b))
+            a_diff.cmp(&b_diff).then_with(|| video.compare_video_formats(b, a))
         });
 
     if let Some(closest) = closest_above {
@@ -595,7 +626,7 @@ where
             OrderedFloat(a_diff)
                 .partial_cmp(&OrderedFloat(b_diff))
                 .unwrap_or(Ordering::Equal)
-                .then_with(|| video.compare_audio_formats(a, b))
+                .then_with(|| video.compare_audio_formats(b, a))
         });
 
     if let Some(closest) = closest_above {

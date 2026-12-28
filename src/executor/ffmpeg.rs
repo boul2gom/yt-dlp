@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use super::Executor;
 use crate::error::{Error, Result};
-use crate::utils::fs::remove_temp_file;
+use crate::utils::fs::{TempFileGuard, create_temp_path};
 
 /// Builder for constructing FFmpeg command arguments.
 ///
@@ -175,30 +175,30 @@ pub async fn run_ffmpeg_with_tempfile(
     args: FfmpegArgs,
     timeout: Duration,
 ) -> Result<()> {
-    let temp_output_path = crate::utils::fs::create_temp_path(base_path, extension);
-    let temp_output_str = temp_output_path
+    // Deleted if ffmpeg fails or the caller gives up
+    let mut temp_output = TempFileGuard::new(create_temp_path(base_path, extension));
+    let temp_output_str = temp_output
+        .path()
         .to_str()
-        .ok_or_else(|| Error::path_validation(&temp_output_path, "Invalid output path"))?;
+        .ok_or_else(|| Error::path_validation(temp_output.path(), "Invalid output path"))?;
 
     tracing::debug!(
         base_path = ?base_path,
-        temp_path = ?temp_output_path,
+        temp_path = temp_output_str,
         timeout_secs = timeout.as_secs(),
         "✂️ Running ffmpeg with temp file"
     );
 
     let final_args = args.overwrite().output(temp_output_str).build();
 
-    let executor = Executor::new(ffmpeg_path.to_path_buf(), final_args, timeout);
-    if let Err(e) = executor.execute().await {
-        // Clean up temp file on execution failure (timeout, process error, etc.)
-        if temp_output_path.exists() {
-            remove_temp_file(&temp_output_path).await;
-        }
-        return Err(e);
-    }
+    Executor::new(ffmpeg_path.to_path_buf(), final_args, timeout)
+        .execute()
+        .await?;
 
-    tokio::fs::rename(&temp_output_path, base_path).await?;
+    tokio::fs::rename(temp_output.path(), base_path)
+        .await
+        .map_err(|e| Error::io_with_path("moving ffmpeg output", base_path, e))?;
+    temp_output.disarm();
     tracing::debug!(base_path = ?base_path, "✅ ffmpeg temp file renamed to final path");
     Ok(())
 }

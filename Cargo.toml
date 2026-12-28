@@ -84,7 +84,7 @@ reqwest = { version = "0.13.5", features = ["json", "stream", "http2", "charset"
 tokio-stream = { version = "0.1.19", features = ["sync"] }
 futures-util = "0.3.34"
 async-trait = "0.1.95"
-tokio-util = "0.7.20"
+tokio-util = { version = "0.7.20", features = ["rt"] }
 
 # Cache backends (optional)
 redis = { version = "1.8.6", optional = true, features = ["tokio-comp", "aio"] }
@@ -108,8 +108,6 @@ lofty = "0.26.0"
 
 # Compression and archives
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
-tar = "0.4.47"
-xz2 = "0.1.7"
 
 # Hashing
 sha2 = "0.11.3"
@@ -131,7 +129,6 @@ rand = "0.10.5"
 
 # General utilities
 tempfile = "3.27.0"
-cfg-if = "1.0.5"
 
 # Logging
 tracing = "0.1.45"

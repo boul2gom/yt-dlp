@@ -5,6 +5,7 @@ use crate::download::Fetcher;
 use crate::error::Error;
 use crate::model::Video;
 use crate::model::caption::Extension as CaptionExtension;
+use crate::utils::validation::sanitize_filename;
 
 impl Downloader {
     /// Downloads a subtitle file for a specific language.
@@ -43,10 +44,7 @@ impl Downloader {
                 "🔍 Using cached subtitle"
             );
 
-            // Hard link if possible, fall back to copy for cross-filesystem
-            if tokio::fs::hard_link(&cached_path, &output_path).await.is_err() {
-                tokio::fs::copy(&cached_path, &output_path).await?;
-            }
+            crate::utils::fs::copy_file(&cached_path, &output_path).await?;
             return Ok(output_path);
         }
 
@@ -175,7 +173,8 @@ impl Downloader {
                 continue;
             };
 
-            let filename = format!("{}.{}.{}", video.id, language_code, subtitle.file_extension());
+            // The ID and the language come from the site: they must not lead out of the directory
+            let filename = sanitize_filename(&format!("{}.{}.{}", video.id, language_code, subtitle.file_extension()));
             let output_path = output_dir.join(&filename);
 
             tracing::debug!(

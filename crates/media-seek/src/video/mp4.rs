@@ -49,14 +49,11 @@ const MDHD_V0_TIMESCALE_OFFSET: usize = 12;
 /// Offset of the timescale field in a version-1 `mdhd` payload.
 const MDHD_V1_TIMESCALE_OFFSET: usize = 20;
 
-/// Minimum `stts` payload size: FullBox header + 4-byte entry_count.
-const STTS_MIN: usize = FULL_BOX_HEADER + 4;
+/// Size of the header of a table box: FullBox header + entry count (u32).
+const TABLE_HEADER: usize = FULL_BOX_HEADER + 4;
 
 /// Size of a single `stts` entry: sample_count (u32) + sample_delta (u32).
 const STTS_ENTRY_SIZE: usize = 8;
-
-/// Minimum `stco` payload size: FullBox header + 4-byte entry_count.
-const STCO_MIN: usize = FULL_BOX_HEADER + 4;
 
 /// Size of a single `stco` chunk offset (u32).
 const STCO_ENTRY_SIZE: usize = 4;
@@ -64,23 +61,14 @@ const STCO_ENTRY_SIZE: usize = 4;
 /// Size of a single `co64` chunk offset (u64).
 const CO64_ENTRY_SIZE: usize = 8;
 
-/// Minimum `stsc` payload size: FullBox header + 4-byte entry_count.
-const STSC_MIN: usize = FULL_BOX_HEADER + 4;
-
 /// Size of a single `stsc` entry: first_chunk + samples_per_chunk + sample_description_index (3×u32).
 const STSC_ENTRY_SIZE: usize = 12;
-
-/// Minimum `stss` payload size: FullBox header + 4-byte entry_count.
-const STSS_MIN: usize = FULL_BOX_HEADER + 4;
 
 /// Size of a single `stss` sample number entry (u32).
 const STSS_ENTRY_SIZE: usize = 4;
 
 /// Minimum `stsz` payload size: FullBox header + sample_size (u32) + sample_count (u32).
 const STSZ_MIN: usize = FULL_BOX_HEADER + 8;
-
-/// Size of a single variable-length `stsz` entry (u32).
-const STSZ_VAR_ENTRY_SIZE: usize = 4;
 
 // ==================== Private intermediate structs ====================
 
@@ -208,10 +196,25 @@ pub(crate) async fn parse<F: RangeFetcher>(
 
     // Classic MP4: locate the moov box.
     tracing::debug!("⚙️ No SIDX found, attempting classic moov-based MP4 parsing");
-    let (moov_payload, _moov_end) =
+    let (mut moov, moov_end) =
         find_box(probe, b"moov").ok_or_else(|| Error::index_not_found("no SIDX or moov box found in probe"))?;
 
-    let result = parse_moov(moov_payload);
+    // The tables of a long video do not fit in the probe: parsing part of them would give a wrong index
+    let mut whole_moov = Vec::new();
+    if moov_end > probe.len() {
+        let rest = fetcher
+            .fetch(probe.len() as u64, moov_end as u64 - 1)
+            .await
+            .map_err(Error::fetch)?;
+        if rest.len() < moov_end - probe.len() {
+            return Err(Error::parse("moov box truncated"));
+        }
+        whole_moov.extend_from_slice(moov);
+        whole_moov.extend_from_slice(&rest);
+        moov = &whole_moov;
+    }
+
+    let result = parse_moov(moov);
     if let Ok(ref idx) = result
         && let Inner::Segments(ref segs) = idx.inner
     {
@@ -228,31 +231,22 @@ pub(crate) async fn parse<F: RangeFetcher>(
 /// after the box header and `end_pos` is the byte position in `data` just after
 /// the end of the box.
 fn find_box<'a>(data: &'a [u8], box_type: &[u8; 4]) -> Option<(&'a [u8], usize)> {
+    boxes(data)
+        .find(|(name, ..)| name == box_type)
+        .map(|(_, payload, end)| (payload, end))
+}
+
+/// Iterates over the boxes of `data`: type, payload (cut at the end of `data`) and end position.
+fn boxes(data: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8], usize)> {
     let mut pos = 0usize;
-    while pos + 8 <= data.len() {
-        let size32 = u32::from_be_bytes(data[pos..pos + 4].try_into().ok()?) as usize;
-
-        let (header_len, box_size) = if size32 == 1 {
-            if pos + 16 > data.len() {
-                return None;
-            }
-            let extended = u64::from_be_bytes(data[pos + 8..pos + 16].try_into().ok()?) as usize;
-            (16, extended)
-        } else if size32 == 0 {
-            (8, data.len() - pos)
-        } else if size32 < 8 {
-            return None;
-        } else {
-            (8, size32)
-        };
-
-        if pos + 4 + 4 <= data.len() && &data[pos + 4..pos + 8] == box_type {
-            let end = (pos + box_size).min(data.len());
-            return Some((&data[pos + header_len..end], pos + box_size));
-        }
-        pos += box_size;
-    }
-    None
+    std::iter::from_fn(move || {
+        let (header_len, box_size) = decode_box_header(data, pos)?;
+        let name = data[pos + 4..pos + 8].try_into().ok()?;
+        let end = pos.saturating_add(box_size);
+        let payload = &data[pos + header_len..end.min(data.len())];
+        pos = end;
+        Some((name, payload, end))
+    })
 }
 
 // ==================== fMP4 / SIDX parsing ====================
@@ -262,35 +256,10 @@ fn find_box<'a>(data: &'a [u8], box_type: &[u8; 4]) -> Option<(&'a [u8], usize)>
 /// Returns a list of `(body, sidx_end)` pairs where `body` is the box payload
 /// and `sidx_end` is the byte position immediately after the box in `data`.
 fn find_all_sidx(data: &[u8]) -> Vec<(&[u8], usize)> {
-    let mut result = Vec::new();
-    let mut pos = 0usize;
-    while pos + 8 <= data.len() {
-        let size32 = u32::from_be_bytes(match data[pos..pos + 4].try_into() {
-            Ok(b) => b,
-            Err(_) => break,
-        }) as usize;
-
-        let (header_len, box_size) = if size32 == 1 {
-            if pos + 16 > data.len() {
-                break;
-            }
-            let extended = u64::from_be_bytes(data[pos + 8..pos + 16].try_into().unwrap()) as usize;
-            (16, extended)
-        } else if size32 == 0 {
-            (8, data.len() - pos)
-        } else if size32 < 8 {
-            break;
-        } else {
-            (8, size32)
-        };
-
-        if pos + 4 + 4 <= data.len() && &data[pos + 4..pos + 8] == b"sidx" {
-            let end = (pos + box_size).min(data.len());
-            result.push((&data[pos + header_len..end], pos + box_size));
-        }
-        pos += box_size;
-    }
-    result
+    boxes(data)
+        .filter(|(name, ..)| name == b"sidx")
+        .map(|(_, payload, end)| (payload, end))
+        .collect()
 }
 
 /// Parses all SIDX boxes in `sidx_list` where byte offsets in `data` are relative
@@ -382,7 +351,7 @@ fn parse_sidx(sidx: &[u8], sidx_end_in_stream: usize) -> Result<Vec<SegmentEntry
 
     let mut segments = Vec::with_capacity(ref_count);
     let mut current_pts = earliest_pts as f64;
-    let mut current_byte = sidx_end_in_stream as u64 + first_offset;
+    let mut current_byte = (sidx_end_in_stream as u64).saturating_add(first_offset);
 
     for i in 0..ref_count {
         let off = entries_start + i * 12;
@@ -401,7 +370,7 @@ fn parse_sidx(sidx: &[u8], sidx_end_in_stream: usize) -> Result<Vec<SegmentEntry
         });
 
         current_pts += subseg_duration;
-        current_byte += ref_size;
+        current_byte = current_byte.saturating_add(ref_size);
     }
 
     Ok(segments)
@@ -495,20 +464,32 @@ struct RawStblBoxes<'a> {
 /// `box_size` is the total number of bytes in the box including the header.
 /// Returns `None` when the box header is invalid or truncated.
 fn decode_box_header(data: &[u8], pos: usize) -> Option<(usize, usize)> {
-    let size32 = u32::from_be_bytes(data[pos..pos + 4].try_into().ok()?) as usize;
-    if size32 == 1 {
-        if pos + 16 > data.len() {
-            return None;
+    let header = data.get(pos..pos.checked_add(8)?)?;
+    let size32 = be_u32(header) as usize;
+    let (header_len, box_size) = match size32 {
+        // The box extends to the end
+        0 => (8, data.len() - pos),
+        1 => {
+            let extended = data.get(pos + 8..pos + 16)?;
+            (16, u64::from_be_bytes(extended.try_into().ok()?) as usize)
         }
-        let ext = u64::from_be_bytes(data[pos + 8..pos + 16].try_into().ok()?) as usize;
-        Some((16, ext))
-    } else if size32 == 0 {
-        Some((8, data.len() - pos))
-    } else if size32 < 8 {
-        None
-    } else {
-        Some((8, size32))
-    }
+        _ => (8, size32),
+    };
+    (box_size >= header_len).then_some((header_len, box_size))
+}
+
+/// Reads the big-endian integer in the first 4 bytes of `data`.
+fn be_u32(data: &[u8]) -> u32 {
+    u32::from_be_bytes([data[0], data[1], data[2], data[3]])
+}
+
+/// Iterates over the fixed-size entries of a table box.
+///
+/// The announced count is only an upper bound: a damaged file must not cause a huge allocation.
+fn table_entries(payload: &[u8], entry_size: usize) -> impl Iterator<Item = &[u8]> {
+    let count = payload.get(FULL_BOX_HEADER..TABLE_HEADER).map_or(0, be_u32);
+    let entries = payload.get(TABLE_HEADER..).unwrap_or_default();
+    entries.chunks_exact(entry_size).take(count as usize)
 }
 
 /// Traverses the children of an `stbl` box and returns raw payload slices for each
@@ -526,14 +507,8 @@ fn walk_stbl_boxes(stbl: &[u8]) -> RawStblBoxes<'_> {
         stss: None,
         stsz: None,
     };
-    let mut pos = 0usize;
-    while pos + 8 <= stbl.len() {
-        let Some((header_len, box_size)) = decode_box_header(stbl, pos) else {
-            break;
-        };
-        let box_end = (pos + box_size).min(stbl.len());
-        let payload = &stbl[pos + header_len..box_end];
-        match &stbl[pos + 4..pos + 8] {
+    for (name, payload, _) in boxes(stbl) {
+        match &name {
             b"stts" => raw.stts = Some(payload),
             b"stco" => raw.stco = raw.stco.or(Some(payload)),
             b"co64" => raw.co64 = raw.co64.or(Some(payload)),
@@ -542,7 +517,6 @@ fn walk_stbl_boxes(stbl: &[u8]) -> RawStblBoxes<'_> {
             b"stsz" => raw.stsz = Some(payload),
             _ => {}
         }
-        pos += box_size;
     }
     raw
 }
@@ -627,98 +601,42 @@ fn parse_mdhd(mdia_payload: &[u8]) -> Result<u32> {
 
 /// Parses the `stts` (Time-to-Sample) box payload into a run-length entry list.
 fn parse_stts(payload: &[u8]) -> Vec<SttsEntry> {
-    if payload.len() < STTS_MIN {
-        return Vec::new();
-    }
-    let count = u32::from_be_bytes(payload[FULL_BOX_HEADER..FULL_BOX_HEADER + 4].try_into().unwrap()) as usize;
-    let mut entries = Vec::with_capacity(count);
-    for i in 0..count {
-        let off = STTS_MIN + i * STTS_ENTRY_SIZE;
-        if off + STTS_ENTRY_SIZE > payload.len() {
-            break;
-        }
-        let sample_count = u32::from_be_bytes(payload[off..off + 4].try_into().unwrap());
-        let sample_delta = u32::from_be_bytes(payload[off + 4..off + 8].try_into().unwrap());
-        entries.push(SttsEntry {
-            count: sample_count,
-            duration: sample_delta,
-        });
-    }
-    entries
+    table_entries(payload, STTS_ENTRY_SIZE)
+        .map(|entry| SttsEntry {
+            count: be_u32(entry),
+            duration: be_u32(&entry[4..]),
+        })
+        .collect()
 }
 
 /// Parses the `stco` (Chunk Offset) box payload into 64-bit chunk offsets.
 fn parse_stco(payload: &[u8]) -> Vec<u64> {
-    if payload.len() < STCO_MIN {
-        return Vec::new();
-    }
-    let count = u32::from_be_bytes(payload[FULL_BOX_HEADER..FULL_BOX_HEADER + 4].try_into().unwrap()) as usize;
-    let mut offsets = Vec::with_capacity(count);
-    for i in 0..count {
-        let off = STCO_MIN + i * STCO_ENTRY_SIZE;
-        if off + STCO_ENTRY_SIZE > payload.len() {
-            break;
-        }
-        offsets.push(u32::from_be_bytes(payload[off..off + 4].try_into().unwrap()) as u64);
-    }
-    offsets
+    table_entries(payload, STCO_ENTRY_SIZE)
+        .map(|entry| be_u32(entry) as u64)
+        .collect()
 }
 
 /// Parses the `co64` (64-bit Chunk Offset) box payload into chunk offsets.
 fn parse_co64(payload: &[u8]) -> Vec<u64> {
-    if payload.len() < STCO_MIN {
-        return Vec::new();
-    }
-    let count = u32::from_be_bytes(payload[FULL_BOX_HEADER..FULL_BOX_HEADER + 4].try_into().unwrap()) as usize;
-    let mut offsets = Vec::with_capacity(count);
-    for i in 0..count {
-        let off = STCO_MIN + i * CO64_ENTRY_SIZE;
-        if off + CO64_ENTRY_SIZE > payload.len() {
-            break;
-        }
-        offsets.push(u64::from_be_bytes(payload[off..off + 8].try_into().unwrap()));
-    }
-    offsets
+    table_entries(payload, CO64_ENTRY_SIZE)
+        .map(|entry| (be_u32(entry) as u64) << 32 | be_u32(&entry[4..]) as u64)
+        .collect()
 }
 
 /// Parses the `stsc` (Sample-to-Chunk) box payload.
 fn parse_stsc(payload: &[u8]) -> Vec<StscEntry> {
-    if payload.len() < STSC_MIN {
-        return Vec::new();
-    }
-    let count = u32::from_be_bytes(payload[FULL_BOX_HEADER..FULL_BOX_HEADER + 4].try_into().unwrap()) as usize;
-    let mut entries = Vec::with_capacity(count);
-    for i in 0..count {
-        let off = STSC_MIN + i * STSC_ENTRY_SIZE;
-        if off + STSC_ENTRY_SIZE > payload.len() {
-            break;
-        }
-        let first_chunk = u32::from_be_bytes(payload[off..off + 4].try_into().unwrap());
-        let samples_per_chunk = u32::from_be_bytes(payload[off + 4..off + 8].try_into().unwrap());
-        // sample_description_index (bytes 8-11) is not needed for seeking.
-        entries.push(StscEntry {
-            first_chunk,
-            samples_per_chunk,
-        });
-    }
-    entries
+    // The description index in the last 4 bytes is not needed for seeking
+    table_entries(payload, STSC_ENTRY_SIZE)
+        .map(|entry| StscEntry {
+            first_chunk: be_u32(entry),
+            samples_per_chunk: be_u32(&entry[4..]),
+        })
+        .collect()
 }
 
 /// Parses the `stss` (Sync Sample) box payload into a list of 1-based sample numbers.
 fn parse_stss(payload: &[u8]) -> Vec<u32> {
-    if payload.len() < STSS_MIN {
-        return Vec::new();
-    }
-    let count = u32::from_be_bytes(payload[FULL_BOX_HEADER..FULL_BOX_HEADER + 4].try_into().unwrap()) as usize;
-    let mut samples = Vec::with_capacity(count);
-    for i in 0..count {
-        let off = STSS_MIN + i * STSS_ENTRY_SIZE;
-        if off + STSS_ENTRY_SIZE > payload.len() {
-            break;
-        }
-        samples.push(u32::from_be_bytes(payload[off..off + 4].try_into().unwrap()));
-    }
-    samples
+    table_entries(payload, STSS_ENTRY_SIZE).map(be_u32).collect()
 }
 
 /// Accumulates variable-size `stsz` entries into a per-chunk byte total.
@@ -728,29 +646,19 @@ fn accumulate_variable_chunk_sizes(
     chunk_count: usize,
     sample_count: usize,
 ) -> Vec<u64> {
-    let data_start = STSZ_MIN;
-    let available = (payload.len() - data_start) / STSZ_VAR_ENTRY_SIZE;
-    let entry_count = sample_count.min(available);
+    let mut sample_sizes = payload[STSZ_MIN..]
+        .as_chunks()
+        .0
+        .iter()
+        .take(sample_count)
+        .map(|&entry| u32::from_be_bytes(entry) as u64);
 
-    let sample_sizes: Vec<u64> = (0..entry_count)
-        .map(|i| {
-            let off = data_start + i * STSZ_VAR_ENTRY_SIZE;
-            u32::from_be_bytes(payload[off..off + 4].try_into().unwrap()) as u64
+    (1..=chunk_count)
+        .map(|chunk| {
+            let samples = samples_per_chunk_for(stsc, chunk as u32) as usize;
+            sample_sizes.by_ref().take(samples).sum()
         })
-        .collect();
-
-    let mut sizes = vec![0u64; chunk_count];
-    let mut sample_idx = 0usize;
-    for chunk_1based in 1..=chunk_count {
-        let spc = samples_per_chunk_for(stsc, chunk_1based as u32) as usize;
-        for _ in 0..spc {
-            if sample_idx < sample_sizes.len() {
-                sizes[chunk_1based - 1] += sample_sizes[sample_idx];
-                sample_idx += 1;
-            }
-        }
-    }
-    sizes
+        .collect()
 }
 
 /// Computes the total byte size for each chunk from the `stsz` box.
@@ -852,9 +760,9 @@ fn sample_to_chunk_idx(stsc: &[StscEntry], chunk_offsets: &[u64], sample_num: u3
         let run_end_sample = sample_cursor.saturating_add(run.samples_in_run);
         if sample_num < run_end_sample {
             // sample is in this run
-            let offset_into_run = (sample_num - sample_cursor) / run.samples_per_chunk;
-            let chunk_1based = stsc[i].first_chunk + offset_into_run;
-            return Some(chunk_1based.saturating_sub(1) as usize);
+            let offset_into_run = sample_num.saturating_sub(sample_cursor) / run.samples_per_chunk.max(1);
+            let chunk_1based = stsc[i].first_chunk.saturating_add(offset_into_run);
+            return Some((chunk_1based.saturating_sub(1) as usize).min(chunk_count - 1));
         }
         sample_cursor = run_end_sample;
     }
@@ -875,10 +783,10 @@ fn first_sample_of_chunk(stsc: &[StscEntry], chunk_idx_0based: usize) -> u32 {
         let spc = stsc[i].samples_per_chunk;
         if chunk_1based < next_first_chunk {
             let offset = chunk_1based.saturating_sub(stsc[i].first_chunk);
-            return sample_cursor + offset * spc;
+            return sample_cursor.saturating_add(offset.saturating_mul(spc));
         }
         let chunks_in_run = next_first_chunk.saturating_sub(stsc[i].first_chunk);
-        sample_cursor += chunks_in_run * spc;
+        sample_cursor = sample_cursor.saturating_add(chunks_in_run.saturating_mul(spc));
     }
     sample_cursor
 }
@@ -893,11 +801,8 @@ fn build_segments(tables: &MoovTables) -> Vec<SegmentEntry> {
     let timescale = tables.timescale as f64;
     let total_samples = total_samples_from_stts(&tables.stts);
     let total_secs = if timescale > 0.0 {
-        let total_dur = tables
-            .stts
-            .iter()
-            .map(|e| e.count as u64 * e.duration as u64)
-            .sum::<u64>();
+        let durations = tables.stts.iter().map(|e| e.count as u64 * e.duration as u64);
+        let total_dur = durations.fold(0u64, u64::saturating_add);
         total_dur as f64 / timescale
     } else {
         0.0

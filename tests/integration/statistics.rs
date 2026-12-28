@@ -66,7 +66,6 @@ async fn snapshot_tracks_failures() {
         download_id: 1,
         url: "https://example.com/fail.mp4".into(),
         error: "network timeout".into(),
-        retry_count: 0,
     });
 
     tokio::time::sleep(Duration::from_millis(200)).await;

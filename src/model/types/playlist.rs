@@ -5,14 +5,19 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use serde_with::{DefaultOnNull, serde_as};
+use serde_with::{DefaultOnNull, VecSkipError, serde_as};
+
+use crate::model::utils::serde::LogSkipped;
 
 /// Represents a YouTube playlist.
+#[serde_as]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Playlist {
     /// The unique identifier of the playlist.
     pub id: String,
-    /// The title of the playlist.
+    /// The title of the playlist. May be an empty string if the site gives none.
+    #[serde(default)]
+    #[serde_as(deserialize_as = "DefaultOnNull")]
     pub title: String,
     /// The description of the playlist.
     pub description: Option<String>,
@@ -26,6 +31,7 @@ pub struct Playlist {
 
     /// The list of video entries in the playlist.
     #[serde(default)]
+    #[serde_as(deserialize_as = "DefaultOnNull<VecSkipError<_, LogSkipped>>")]
     pub entries: Vec<PlaylistEntry>,
     /// The total number of videos in the playlist.
     /// This may differ from entries.len() if the playlist was partially fetched.
@@ -212,9 +218,12 @@ impl Playlist {
 #[serde_as]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlaylistEntry {
-    /// The video ID.
+    /// The video ID. May be an empty string if the site only gives a URL.
+    #[serde(default)]
+    #[serde_as(deserialize_as = "DefaultOnNull")]
     pub id: String,
     /// The video title. May be an empty string if the video is private.
+    #[serde(default)]
     #[serde_as(deserialize_as = "DefaultOnNull")]
     pub title: String,
     /// The video URL.

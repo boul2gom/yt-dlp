@@ -1,5 +1,3 @@
-#[cfg(feature = "hooks")]
-use std::sync::Arc;
 use std::time::Duration;
 
 use crate::common::fixtures;
@@ -92,20 +90,10 @@ async fn event_sequence_order() {
         })
         .collect();
 
-    // Queued should come first
-    assert!(
-        !our_events.is_empty(),
-        "Should have at least one event for download {}",
-        id
-    );
-    assert_eq!(our_events[0], "Queued", "First event should be Queued");
-
-    // Completed should be last (if present)
-    if let Some(last) = our_events.last()
-        && *last == "Completed"
-    {
-        // Valid — the standard successful path
-    }
+    assert_eq!(our_events[..2], ["Queued", "Started"]);
+    assert_eq!(our_events.last(), Some(&"Completed"));
+    let middle = &our_events[2..our_events.len() - 1];
+    assert!(middle.iter().all(|event| *event == "Progress"), "{our_events:?}");
 }
 
 /// Multiple subscribers receive the same events.
@@ -159,59 +147,56 @@ async fn event_subscriber_count_tracked() {
     // But count may not immediately reflect drops in tokio broadcast.
 }
 
-/// Hook registration works and hooks are invoked via the Downloader pipeline.
-/// Note: download_manager events go through the bus directly, bypassing hooks.
-/// This test verifies hook registration and that the hook infrastructure is wired up.
-#[cfg(feature = "hooks")]
+/// Hooks and webhooks receive the events of the download manager.
+#[cfg(all(feature = "hooks", feature = "webhooks"))]
 #[tokio::test]
-async fn hook_receives_events() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use yt_dlp::events::{EventFilter, EventHook, HookResult};
+async fn hooks_and_webhooks_receive_the_end_of_a_download() {
+    use yt_dlp::events::{DownloadEvent, EventFilter, EventHook, HookResult, WebhookConfig};
 
     #[derive(Clone)]
-    struct CountingHook {
-        count: Arc<AtomicUsize>,
-    }
+    struct CompletedHook(tokio::sync::mpsc::UnboundedSender<u64>);
 
     #[async_trait::async_trait]
-    impl EventHook for CountingHook {
-        async fn on_event(&self, _event: &yt_dlp::events::DownloadEvent) -> HookResult {
-            self.count.fetch_add(1, Ordering::Relaxed);
+    impl EventHook for CompletedHook {
+        async fn on_event(&self, event: &DownloadEvent) -> HookResult {
+            let _ = self.0.send(event.download_id().expect("not a download event"));
             Ok(())
         }
 
         fn filter(&self) -> EventFilter {
-            EventFilter::all()
+            EventFilter::only_completed()
         }
     }
 
     let server = helpers::setup_e2e_server().await;
     let tmp = fixtures::temp_test_dir();
     let mut downloader = helpers::build_e2e_downloader(&server.uri(), tmp.path()).await;
+    let (sender, mut completed) = tokio::sync::mpsc::unbounded_channel();
+    downloader.register_hook(CompletedHook(sender)).await;
+    let webhook = WebhookConfig::new(format!("{}/hook", server.uri())).with_filter(EventFilter::only_completed());
+    downloader.register_webhook(webhook).await;
 
-    let hook_count = Arc::new(AtomicUsize::new(0));
-    let hook = CountingHook {
-        count: Arc::clone(&hook_count),
-    };
-
-    // Verify registration completes without error
-    downloader.register_hook(hook).await;
-
-    // Use subscribe_events to verify the event bus works alongside hooks
-    let rx = downloader.subscribe_events();
-
-    // Trigger a download via the download manager
     let url = format!("{}/media/small.bin", server.uri());
-    let output = tmp.path().join("hook_test.bin");
-    let id = downloader.download_manager().enqueue(&url, &output, None).await;
-    let _ = downloader.wait_for_download(id).await;
+    let id = downloader
+        .download_manager()
+        .enqueue(&url, tmp.path().join("hook.bin"), None)
+        .await;
 
-    // Events should arrive through the broadcast bus
-    let events = helpers::collect_events(rx, Duration::from_millis(500)).await;
-    assert!(!events.is_empty(), "Event bus should deliver events during download");
-
-    // Download manager events go through bus.emit() directly, not through
-    // Downloader.emit_event() — so hooks may not be called for these events.
-    // The hook infrastructure is verified by the registration + event delivery.
+    let deadline = Duration::from_secs(5);
+    let hooked = tokio::time::timeout(deadline, completed.recv()).await;
+    assert_eq!(hooked.expect("the hook was not called"), Some(id));
+    let posted = async {
+        loop {
+            let requests = server.received_requests().await.expect("request recording is on");
+            if let Some(request) = requests.iter().find(|r| r.url.path() == "/hook") {
+                return request.body_json::<serde_json::Value>().expect("invalid payload");
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let payload = tokio::time::timeout(deadline, posted)
+        .await
+        .expect("the webhook was not called");
+    assert_eq!(payload["event_type"], "download_completed");
+    assert_eq!(payload["download_id"], id);
 }

@@ -71,7 +71,7 @@ fn detect_architecture_returns_known_variant() {
     match arch_str {
         "x86_64" => assert!(matches!(arch, Architecture::X64)),
         "x86" => assert!(matches!(arch, Architecture::X86)),
-        "armv7l" => assert!(matches!(arch, Architecture::Armv7l)),
+        "arm" => assert!(matches!(arch, Architecture::Armv7l)),
         "aarch64" => assert!(matches!(arch, Architecture::Aarch64)),
         _ => assert!(matches!(arch, Architecture::Unknown(_))),
     }

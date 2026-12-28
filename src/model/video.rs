@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use serde_with::{DefaultOnNull, serde_as};
+use serde_with::{DefaultOnNull, VecSkipError, serde_as};
 
 use crate::model::caption::{AutomaticCaption, Subtitle};
 use crate::model::chapter::Chapter;
@@ -16,6 +16,7 @@ use crate::model::format::Protocol;
 use crate::model::format::{Format, FormatType};
 use crate::model::heatmap::Heatmap;
 use crate::model::thumbnail::Thumbnail;
+use crate::model::utils::serde::{LogSkipped, json_integer};
 
 /// CDN lifetime for YouTube format stream URLs after their `available_at` timestamp.
 /// YouTube URLs typically expire approximately 6 hours after being fetched.
@@ -39,10 +40,10 @@ pub struct Video {
     /// If the video is public, unlisted, or private.
     pub availability: Option<String>,
     /// The upload date of the video.
-    #[serde(rename = "timestamp")]
+    #[serde(rename = "timestamp", default, deserialize_with = "json_integer")]
     pub upload_date: Option<i64>,
     /// The duration of the video in seconds.
-    pub duration: Option<i64>,
+    pub duration: Option<f64>,
     /// The duration of the video as a human-readable string, e.g. '41:21'.
     pub duration_string: Option<String>,
     /// The canonical webpage URL of the video.
@@ -60,6 +61,7 @@ pub struct Video {
     /// Whether the video was originally a live stream.
     pub was_live: Option<bool>,
     /// Unix timestamp of a scheduled premiere or live start time.
+    #[serde(default, deserialize_with = "json_integer")]
     pub release_timestamp: Option<i64>,
     /// Release year, if different from the upload year.
     pub release_year: Option<i64>,
@@ -94,15 +96,19 @@ pub struct Video {
 
     /// The available formats of the video.
     #[serde(default)]
+    #[serde_as(deserialize_as = "DefaultOnNull<VecSkipError<_, LogSkipped>>")]
     pub formats: Vec<Format>,
     /// The thumbnails of the video.
     #[serde(default)]
+    #[serde_as(deserialize_as = "DefaultOnNull<VecSkipError<_, LogSkipped>>")]
     pub thumbnails: Vec<Thumbnail>,
     /// The automatic captions of the video.
     #[serde(default)]
+    #[serde_as(deserialize_as = "DefaultOnNull<HashMap<_, VecSkipError<_, LogSkipped>>>")]
     pub automatic_captions: HashMap<String, Vec<AutomaticCaption>>,
     /// The subtitles of the video (user-uploaded and automatic).
     #[serde(default)]
+    #[serde_as(deserialize_as = "DefaultOnNull<HashMap<_, VecSkipError<_, LogSkipped>>>")]
     pub subtitles: HashMap<String, Vec<Subtitle>>,
     /// The chapters of the video.
     #[serde(default)]
@@ -114,15 +120,18 @@ pub struct Video {
 
     /// The tags of the video.
     #[serde(default)]
+    #[serde_as(deserialize_as = "DefaultOnNull")]
     pub tags: Vec<String>,
     /// The categories of the video.
     #[serde(default)]
+    #[serde_as(deserialize_as = "DefaultOnNull")]
     pub categories: Vec<String>,
 
     /// If the video is age restricted, the age limit is different from 0.
     ///
     /// Missing from generic extractor output, where it defaults to 0 (no restriction).
     #[serde(default)]
+    #[serde_as(deserialize_as = "DefaultOnNull")]
     pub age_limit: i64,
     /// If the video is available in the country.
     #[serde(rename = "_has_drm")]
@@ -378,7 +387,8 @@ impl Video {
     pub fn best_audio_video_format(&self) -> Result<&Format, crate::error::Error> {
         self.formats
             .iter()
-            .find(|f| f.format_type().is_audio_and_video())
+            // yt-dlp sorts the formats from worst to best
+            .rfind(|f| f.format_type().is_audio_and_video())
             .ok_or_else(|| crate::error::Error::FormatNotAvailable {
                 video_id: self.id.clone(),
                 format_type: FormatType::AudioVideo,

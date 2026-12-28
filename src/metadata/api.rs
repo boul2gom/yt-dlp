@@ -3,13 +3,20 @@
 //! This module provides the high-level public API for adding metadata
 //! and thumbnails to downloaded files.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::Duration;
 
 use super::MetadataManager;
-use crate::error::Result;
+use crate::error::{Error, Result};
+use crate::executor::{FfmpegArgs, run_ffmpeg_with_tempfile};
 use crate::model::Video;
 use crate::model::format::{Extension, Format};
+use crate::utils::fs::{TempFileGuard, create_temp_file, detect_image_extension};
+use crate::utils::try_path_str;
+
+/// Maximum time to convert a thumbnail.
+const IMAGE_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl MetadataManager {
     /// Add metadata to a file based on its format.
@@ -224,6 +231,11 @@ impl MetadataManager {
             "⚙️ Detected file format for thumbnail"
         );
 
+        let converted = self.to_common_image(&thumbnail_path).await?;
+        let thumbnail_path = converted
+            .as_ref()
+            .map_or(thumbnail_path, |image| image.path().to_path_buf());
+
         let result = match extension {
             Extension::Mp3 => Self::add_thumbnail_to_mp3(&file_path, &thumbnail_path).await,
             Extension::M4A | Extension::Mp4 => Self::add_thumbnail_to_m4a(&file_path, &thumbnail_path).await,
@@ -231,13 +243,18 @@ impl MetadataManager {
             Extension::Flac | Extension::Ogg | Extension::Wav | Extension::Aac | Extension::Aiff => {
                 Self::add_thumbnail_with_lofty(&file_path, &thumbnail_path, &file_format).await
             }
-            _ => {
-                tracing::debug!(
-                    file_format = %file_format,
-                    "⚙️ Thumbnails not supported for file format"
-                );
-                Ok(())
-            }
+            _ => match file_format.as_str() {
+                "mkv" | "mka" => self.add_thumbnail_to_webm(&file_path, &thumbnail_path).await,
+                "mov" | "m4v" => Self::add_thumbnail_to_m4a(&file_path, &thumbnail_path).await,
+                "opus" | "oga" | "aif" => {
+                    Self::add_thumbnail_with_lofty(&file_path, &thumbnail_path, &file_format).await
+                }
+                _ => Err(Error::metadata(
+                    "embed thumbnail",
+                    &file_path,
+                    "file type without thumbnail support",
+                )),
+            },
         };
 
         match &result {
@@ -253,5 +270,36 @@ impl MetadataManager {
         }
 
         result
+    }
+
+    /// Prepares an image for embedding: a JPEG or PNG file whose extension says so.
+    ///
+    /// # Returns
+    ///
+    /// A temporary file, or `None` if the image can be embedded as is.
+    async fn to_common_image(&self, image_path: &Path) -> Result<Option<TempFileGuard>> {
+        let bytes = tokio::fs::read(image_path)
+            .await
+            .map_err(|e| Error::io_with_path("read thumbnail", image_path, e))?;
+        let actual = detect_image_extension(&bytes);
+        let is_common = matches!(actual, "jpg" | "png");
+        if is_common && image_path.extension().is_some_and(|extension| extension == actual) {
+            return Ok(None);
+        }
+
+        let image = create_temp_file("thumbnail", if is_common { actual } else { "jpg" });
+        if is_common {
+            tokio::fs::write(image.path(), bytes)
+                .await
+                .map_err(|e| Error::io_with_path("write thumbnail", image.path(), e))?;
+            return Ok(Some(image));
+        }
+
+        // Tags and players rarely support WebP, the usual format of YouTube
+        let args = FfmpegArgs::new()
+            .input(try_path_str(image_path)?)
+            .args(["-frames:v", "1", "-q:v", "2"]);
+        run_ffmpeg_with_tempfile(&self.ffmpeg_path, image.path(), "jpg", args, IMAGE_TIMEOUT).await?;
+        Ok(Some(image))
     }
 }

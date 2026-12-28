@@ -624,7 +624,7 @@ fn storyboard_formats_returns_sorted() {
         columns: Some(5),
         fragments: Some(vec![yt_dlp::model::format::Fragment {
             url: "https://example.com/sb1".to_string(),
-            duration: OrderedFloat(10.0),
+            duration: Some(OrderedFloat(10.0)),
         }]),
     };
     sb1.video_resolution.width = Some(160);
@@ -638,11 +638,11 @@ fn storyboard_formats_returns_sorted() {
         fragments: Some(vec![
             yt_dlp::model::format::Fragment {
                 url: "https://example.com/sb2a".to_string(),
-                duration: OrderedFloat(5.0),
+                duration: Some(OrderedFloat(5.0)),
             },
             yt_dlp::model::format::Fragment {
                 url: "https://example.com/sb2b".to_string(),
-                duration: OrderedFloat(5.0),
+                duration: Some(OrderedFloat(5.0)),
             },
         ]),
     };
@@ -672,7 +672,7 @@ fn select_storyboard_best() {
     sb1.codec_info.video_codec = None;
     sb1.storyboard_info.fragments = Some(vec![yt_dlp::model::format::Fragment {
         url: "https://example.com/sb1".to_string(),
-        duration: OrderedFloat(10.0),
+        duration: Some(OrderedFloat(10.0)),
     }]);
     sb1.video_resolution = VideoResolution {
         width: Some(160),
@@ -693,7 +693,7 @@ fn select_storyboard_worst() {
     sb.codec_info.video_codec = None;
     sb.storyboard_info.fragments = Some(vec![yt_dlp::model::format::Fragment {
         url: "https://example.com/sb1".to_string(),
-        duration: OrderedFloat(10.0),
+        duration: Some(OrderedFloat(10.0)),
     }]);
     sb.video_resolution = VideoResolution {
         width: Some(160),
@@ -878,4 +878,64 @@ fn best_video_format_prefers_higher_language_preference_over_resolution() {
 
     let best = video.best_video_format().unwrap();
     assert_eq!(best.format_id, "v1_en");
+}
+
+// ============================== Presets among equivalent formats ==============================
+
+#[test]
+fn preset_picks_the_best_of_the_formats_at_the_same_height() {
+    let video = make_test_video(vec![
+        make_video_format("low", "avc1", 1080, 30.0, 2000.0, 5.0),
+        make_video_format("high", "vp9", 1080, 60.0, 6000.0, 9.0),
+    ]);
+    let presets = [
+        VideoQuality::High,
+        VideoQuality::Medium,
+        VideoQuality::CustomHeight(1080),
+        VideoQuality::CustomWidth(1920),
+    ];
+    for preset in presets {
+        let format = video.select_video_format(preset, VideoCodecPreference::Any).unwrap();
+        assert_eq!(format.format_id, "high", "{preset:?}");
+    }
+}
+
+#[test]
+fn audio_quality_never_selects_a_dubbed_track() {
+    let mut original = make_audio_format("original", "opus", 128.0, 48000, 2, 5.0);
+    original.language_preference = Some(10);
+    let mut dub = make_audio_format("dub", "mp4a.40.2", 192.0, 48000, 2, 5.0);
+    dub.language_preference = Some(-1);
+    let video = make_test_video(vec![dub, original]);
+
+    let qualities = [
+        AudioQuality::Best,
+        AudioQuality::Worst,
+        AudioQuality::High,
+        AudioQuality::Low,
+    ];
+    for quality in qualities {
+        let format = video.select_audio_format(quality, AudioCodecPreference::AAC).unwrap();
+        assert_eq!(format.format_id, "original", "{quality:?}");
+    }
+    assert_eq!(video.worst_audio_format().unwrap().format_id, "original");
+}
+
+#[test]
+fn combined_formats_are_selected_by_quality() {
+    let combined = |id, height| {
+        let mut format = make_video_format(id, "avc1", height, 30.0, 1000.0, 1.0);
+        format.codec_info.audio_codec = Some("mp4a.40.2".to_string());
+        format
+    };
+    let video = make_test_video(vec![combined("360", 360), combined("720", 720)]);
+
+    let select = |quality| {
+        video
+            .select_combined_format(quality, VideoCodecPreference::Any)
+            .unwrap()
+    };
+    assert_eq!(select(VideoQuality::Best).format_id, "720");
+    assert_eq!(select(VideoQuality::Worst).format_id, "360");
+    assert_eq!(video.best_audio_video_format().unwrap().format_id, "720");
 }

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use yt_dlp::DownloadStatus;
 use yt_dlp::model::selector::{AudioCodecPreference, AudioQuality, VideoCodecPreference, VideoQuality};
 
-use crate::common::assertions::{assert_file_exists, assert_file_size_gt};
+use crate::common::assertions::assert_same_as_fixture;
 use crate::common::fixtures;
 use crate::helpers;
 
@@ -27,8 +27,7 @@ async fn download_single_format_via_manager() {
         status
     );
 
-    assert_file_exists(&output);
-    assert_file_size_gt(&output, 0);
+    assert_same_as_fixture(&output, "small.bin");
 }
 
 /// Download to a specific absolute path.
@@ -51,7 +50,7 @@ async fn download_to_exact_path() {
         status
     );
 
-    assert_file_exists(&exact_path);
+    assert_same_as_fixture(&exact_path, "small.bin");
 }
 
 /// Download using the video fixture with priority, verifying format selection.
@@ -121,8 +120,7 @@ async fn download_audio_stream() {
         status
     );
 
-    assert_file_exists(&output);
-    assert_file_size_gt(&output, 0);
+    assert_same_as_fixture(&output, "small.bin");
 }
 
 /// Download a video-only stream.
@@ -151,7 +149,7 @@ async fn download_video_stream() {
         status
     );
 
-    assert_file_exists(&output);
+    assert_same_as_fixture(&output, "small.bin");
 }
 
 /// Download with progress callback, verify callback is invoked.
@@ -181,7 +179,7 @@ async fn download_with_progress_tracking() {
         status
     );
 
-    assert_file_exists(&output);
+    assert_same_as_fixture(&output, "small.bin");
     // Progress callback should have been called at least once
     assert!(
         call_count.load(Ordering::Relaxed) > 0,
@@ -216,7 +214,7 @@ async fn download_specific_format() {
         status
     );
 
-    assert_file_exists(&output);
+    assert_same_as_fixture(&output, "small.bin");
 }
 
 // ============================== Quality-based download API ==============================
@@ -243,7 +241,7 @@ async fn download_video_stream_with_quality() {
         "download_video_stream_with_quality failed: {:?}",
         result.err()
     );
-    crate::common::assertions::assert_file_exists(&result.unwrap());
+    crate::common::assertions::assert_same_as_fixture(&result.unwrap(), "small.bin");
 }
 
 /// Download audio stream with explicit quality and codec preferences.
@@ -268,7 +266,7 @@ async fn download_audio_stream_with_quality() {
         "download_audio_stream_with_quality failed: {:?}",
         result.err()
     );
-    crate::common::assertions::assert_file_exists(&result.unwrap());
+    crate::common::assertions::assert_same_as_fixture(&result.unwrap(), "small.bin");
 }
 
 /// download_video_with_quality requires ffmpeg for combining — verify appropriate error.

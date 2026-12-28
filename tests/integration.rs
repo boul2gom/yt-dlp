@@ -1,5 +1,8 @@
 mod common {
     #![allow(dead_code)]
+    #[cfg(unix)]
+    #[path = "../common/binaries.rs"]
+    pub mod binaries;
     #[path = "../common/cache.rs"]
     pub mod cache;
     #[path = "../common/fixtures.rs"]
@@ -9,6 +12,10 @@ mod common {
     #[path = "../common/server.rs"]
     pub mod server;
 }
+
+#[cfg(unix)]
+#[path = "integration/processes.rs"]
+mod processes;
 
 #[path = "integration/events/bus.rs"]
 mod event_bus;
@@ -66,6 +73,10 @@ mod fs_io;
 
 #[path = "integration/builder.rs"]
 mod builder;
+
+#[cfg(all(feature = "live-recording", feature = "live-streaming"))]
+#[path = "integration/live/engine.rs"]
+mod live_engine;
 
 #[cfg(feature = "live-recording")]
 #[path = "integration/live/recording.rs"]

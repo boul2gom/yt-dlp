@@ -142,7 +142,7 @@ fn collect_probe_points(probe: &[u8], total: u64) -> OggProbeResult {
     }
 
     for i in 1..SEEK_POINTS {
-        let byte_pos = i * total / SEEK_POINTS;
+        let byte_pos = i.saturating_mul(total) / SEEK_POINTS;
         if byte_pos < probe.len() as u64 {
             let slice = &probe[byte_pos as usize..];
             if let Some(sync_off) = find_ogg_sync(slice)
@@ -216,13 +216,13 @@ fn read_sample_rate(data: &[u8]) -> Option<u32> {
     }
     // FLAC-in-OGG: `\x7fFLAC` header followed by STREAMINFO.
     // OGG FLAC mapping: \x7fFLAC(5) + major(1) + minor(1) + num_headers(2) + fLaC(4) + block_header(4)
-    // STREAMINFO starts at offset 17; bytes 8–10 of STREAMINFO hold the sample_rate (top 20 bits).
+    // STREAMINFO starts at offset 17; bytes 10–12 of STREAMINFO hold the sample_rate (top 20 bits).
     if pkt.starts_with(b"\x7fFLAC") && pkt.len() >= 21 {
         let streaminfo_start = 17;
-        if pkt.len() >= streaminfo_start + 12 {
+        if pkt.len() >= streaminfo_start + 13 {
             let si = &pkt[streaminfo_start..];
-            // sample_rate is the top 20 bits of bytes[8..11]
-            let sr = ((si[8] as u32) << 12) | ((si[9] as u32) << 4) | ((si[10] as u32) >> 4);
+            // sample_rate is the top 20 bits of bytes[10..13]
+            let sr = ((si[10] as u32) << 12) | ((si[11] as u32) << 4) | ((si[12] as u32) >> 4);
             if sr > 0 {
                 return Some(sr);
             }

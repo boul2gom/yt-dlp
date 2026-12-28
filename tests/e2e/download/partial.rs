@@ -1,9 +1,8 @@
-use wiremock::matchers::{header_exists, method};
+use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 use yt_dlp::DownloadStatus;
 use yt_dlp::download::PartialRange;
 
-use crate::common::assertions::assert_file_exists;
 use crate::common::fixtures;
 use crate::helpers;
 
@@ -16,22 +15,12 @@ async fn partial_download_via_range() {
     let downloader = helpers::build_e2e_downloader(&server.uri(), tmp.path()).await;
     let media_bytes = fixtures::load_media_bytes("small.bin");
 
-    // Mount a range-aware route that returns the requested byte slice
-    let len = media_bytes.len();
-    let bytes_clone = media_bytes.clone();
-    Mock::given(method("GET"))
-        .and(wiremock::matchers::path("/media/range_test.bin"))
-        .and(header_exists("Range"))
-        .respond_with(ResponseTemplate::new(206).set_body_bytes(bytes_clone[..512.min(len)].to_vec()))
-        .mount(&server)
-        .await;
-
     let url = format!("{}/media/range_test.bin", server.uri());
     let output = tmp.path().join("partial.bin");
 
     let id = downloader
         .download_manager()
-        .enqueue_range(&url, &output, 0, 511, None, None)
+        .enqueue_range(&url, &output, 100, 611, None, None)
         .await;
 
     let status = downloader.wait_for_download(id).await;
@@ -41,7 +30,7 @@ async fn partial_download_via_range() {
         status
     );
 
-    assert_file_exists(&output);
+    assert!(std::fs::read(&output).unwrap() == media_bytes[100..=611]);
 }
 
 /// DownloadBuilder with time_range partial download.
@@ -96,6 +85,7 @@ async fn range_request_sent_to_server() {
     // Mount a mock that expects a Range header
     let range_mock = Mock::given(method("GET"))
         .and(wiremock::matchers::path("/ranged"))
+        .and(wiremock::matchers::header("Range", "bytes=0-255"))
         .respond_with(
             ResponseTemplate::new(206)
                 .set_body_bytes(vec![0xAA; 256])
@@ -116,10 +106,8 @@ async fn range_request_sent_to_server() {
 
     let status = downloader.wait_for_download(id).await;
 
-    // The download may complete or fail depending on range handling,
-    // but the server should have received at least one request.
+    assert!(matches!(status, Some(DownloadStatus::Completed)), "got {status:?}");
     drop(range_mock);
-    assert!(status.is_some());
 }
 
 /// download_video_partial returns an error when the video has no chapters but a

@@ -147,22 +147,6 @@ fn random_filename_unique() {
 }
 
 // ---------------------------------------------------------------------------
-// extract_video_id
-// ---------------------------------------------------------------------------
-
-#[test]
-fn extract_video_id_from_filename() {
-    let id = yt_dlp::utils::fs::extract_video_id("My Video [dQw4w9WgXcQ].mp4");
-    assert_eq!(id.as_deref(), Some("dQw4w9WgXcQ"));
-}
-
-#[test]
-fn extract_video_id_no_brackets() {
-    let id = yt_dlp::utils::fs::extract_video_id("video.mp4");
-    assert!(id.is_none());
-}
-
-// ---------------------------------------------------------------------------
 // set_executable (Unix only)
 // ---------------------------------------------------------------------------
 
@@ -180,4 +164,53 @@ async fn set_executable() {
     use std::os::unix::fs::PermissionsExt;
     let perms = std::fs::metadata(&path).unwrap().permissions();
     assert!(perms.mode() & 0o111 != 0, "should have execute permission");
+}
+
+// ---------------------------------------------------------------------------
+// copy_file — never empties a file copied onto itself
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn copy_file_keeps_content_when_both_paths_are_the_same_file() {
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    let original = dir.path().join("video.mp4");
+    let hard_link = dir.path().join("link.mp4");
+    std::fs::write(&original, b"content").expect("write failed");
+    std::fs::hard_link(&original, &hard_link).expect("hard link failed");
+
+    for destination in [&original, &hard_link] {
+        yt_dlp::utils::fs::copy_file(&original, destination)
+            .await
+            .expect("copy_file failed");
+        assert_eq!(std::fs::read(destination).expect("read failed"), b"content");
+    }
+    assert_eq!(std::fs::read_dir(dir.path()).expect("read_dir failed").count(), 2);
+}
+
+#[tokio::test]
+async fn copy_file_keeps_the_destination_when_the_source_is_missing() {
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    let destination = dir.path().join("video.mp4");
+    std::fs::write(&destination, b"content").expect("write failed");
+
+    let result = yt_dlp::utils::fs::copy_file(&dir.path().join("missing"), &destination).await;
+
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(&destination).expect("read failed"), b"content");
+}
+
+#[tokio::test]
+async fn move_file_replaces_the_destination() {
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    let source = dir.path().join("source");
+    let destination = dir.path().join("destination");
+    std::fs::write(&source, b"new").expect("write failed");
+    std::fs::write(&destination, b"old").expect("write failed");
+
+    yt_dlp::utils::fs::move_file(&source, &destination)
+        .await
+        .expect("move_file failed");
+
+    assert_eq!(std::fs::read(&destination).expect("read failed"), b"new");
+    assert!(!source.exists());
 }

@@ -36,24 +36,17 @@ async fn download_404_url_returns_error() {
 
     let status = downloader.wait_for_download(id).await;
 
-    // A 404 response should either be reported as Failed or produce a
-    // degenerate file containing only the error page body.
-    match status {
-        Some(DownloadStatus::Failed { .. }) => {} // expected
-        Some(DownloadStatus::Completed) => {
-            // Some HTTP stacks silently write the error body — verify it
-            let out = tmp.path().join("should_not_exist.bin");
-            if out.exists() {
-                let bytes = std::fs::read(&out).unwrap();
-                assert!(
-                    bytes.is_empty() || bytes == b"Not Found",
-                    "404 file should be empty or contain error page, got {} bytes",
-                    bytes.len()
-                );
-            }
-        }
-        other => panic!("Expected Failed or Completed, got {:?}", other),
-    }
+    assert!(
+        matches!(
+            status,
+            Some(DownloadStatus::Failed {
+                http_status: Some(404),
+                ..
+            })
+        ),
+        "got {status:?}"
+    );
+    assert!(!tmp.path().join("should_not_exist.bin").exists());
 }
 
 /// Downloading from a very slow route should be bounded by the downloader timeout.
@@ -124,22 +117,8 @@ async fn download_empty_response_body() {
 
     let status = downloader.wait_for_download(id).await;
 
-    // An empty body should either fail or produce a 0-byte file
-    match status {
-        Some(DownloadStatus::Failed { .. }) => {} // acceptable
-        Some(DownloadStatus::Completed) => {
-            let out = tmp.path().join("empty.bin");
-            if out.exists() {
-                let bytes = std::fs::read(&out).unwrap();
-                assert!(
-                    bytes.is_empty(),
-                    "Empty response should produce empty file, got {} bytes",
-                    bytes.len()
-                );
-            }
-        }
-        other => panic!("Expected Failed or Completed, got {:?}", other),
-    }
+    assert!(matches!(status, Some(DownloadStatus::Completed)), "got {status:?}");
+    assert_eq!(std::fs::read(tmp.path().join("empty.bin")).unwrap(), b"");
 }
 
 /// DRM format metadata is preserved and accessible.
@@ -215,10 +194,7 @@ async fn download_drm_format_still_fetches_bytes() {
 
     let status = downloader.wait_for_download(id).await;
 
-    // The mock server serves bytes regardless of DRM — this verifies the download
-    // path doesn't reject formats with has_drm set.
-    if matches!(status, Some(DownloadStatus::Completed)) {
-        let out = tmp.path().join("drm_video.webm");
-        assert!(out.exists(), "DRM format file should be downloaded");
-    }
+    // The server ignores DRM: only the download path is checked
+    assert!(matches!(status, Some(DownloadStatus::Completed)), "got {status:?}");
+    assert!(tmp.path().join("drm_video.webm").exists());
 }

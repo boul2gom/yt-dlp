@@ -110,11 +110,11 @@ fn read_uint(data: &[u8], pos: usize, size: usize) -> Option<u64> {
 fn read_float(data: &[u8], pos: usize, size: usize) -> Option<f64> {
     match size {
         4 => {
-            let bits = u32::from_be_bytes(data[pos..pos + 4].try_into().ok()?);
+            let bits = u32::from_be_bytes(data.get(pos..pos + 4)?.try_into().ok()?);
             Some(f32::from_bits(bits) as f64)
         }
         8 => {
-            let bits = u64::from_be_bytes(data[pos..pos + 8].try_into().ok()?);
+            let bits = u64::from_be_bytes(data.get(pos..pos + 8)?.try_into().ok()?);
             Some(f64::from_bits(bits))
         }
         _ => None,
@@ -159,10 +159,11 @@ fn walk_segment_elements(data: &[u8], start: usize, segment_end: usize) -> Segme
             segment_end
         } else {
             (pos + elem_size as usize).min(segment_end)
-        };
+        }
+        .max(pos);
         match elem_id {
             ID_SEEK_HEAD => {
-                cues_offset = parse_seek_head(&data[pos..elem_body_end]);
+                cues_offset = parse_seek_head(&data[pos..elem_body_end]).or(cues_offset);
             }
             ID_INFO => {
                 parse_info(&data[pos..elem_body_end], &mut timestamp_scale_ns, &mut duration_scaled);
@@ -439,7 +440,7 @@ fn parse_cues(
         if id == ID_CUE_POINT
             && let Some(cp) = parse_cue_point(data, pos, end)
         {
-            let abs_offset = segment_data_start + cp.cluster_pos;
+            let abs_offset = segment_data_start.saturating_add(cp.cluster_pos);
             let t_secs = cp.time as f64 * scale_secs;
             apply_cue_point(&mut segments, abs_offset, t_secs);
         }
@@ -470,7 +471,7 @@ fn parse_cues(
 /// Returns `Error::ParseFailed` when the Cues header is malformed.
 /// Returns `Error::FetchFailed` on a failed Range request.
 async fn fetch_cues_body<F: RangeFetcher>(probe: &[u8], cues_abs: u64, fetcher: &F) -> Result<(Vec<u8>, usize)> {
-    if cues_abs as usize + 16 < probe.len() {
+    if cues_abs.saturating_add(16) < probe.len() as u64 {
         // Cues starts within the probe — read its header and check if body is fully contained.
         let (_, id_len) = read_elem_id(probe, cues_abs as usize)
             .ok_or_else(|| Error::parse("could not read Cues element ID from probe"))?;
@@ -496,13 +497,16 @@ async fn fetch_cues_body<F: RangeFetcher>(probe: &[u8], cues_abs: u64, fetcher: 
 
     // Cues is entirely beyond the probe — fetch a 256 KB window first.
     let header_data = fetcher
-        .fetch(cues_abs, cues_abs + INITIAL_CUES_FETCH - 1)
+        .fetch(cues_abs, cues_abs.saturating_add(INITIAL_CUES_FETCH - 1))
         .await
         .map_err(Error::fetch)?;
     let (_, id_len) = read_elem_id(&header_data, 0).ok_or_else(|| Error::parse("fetched Cues header malformed"))?;
     let (cues_body_size, sz_len) =
         read_vint(&header_data, id_len).ok_or_else(|| Error::parse("fetched Cues size malformed"))?;
     let body_start = id_len + sz_len;
+    if is_vint_unknown(cues_body_size, sz_len) {
+        return Err(Error::parse("Cues element of unknown size"));
+    }
     let total_needed = body_start as u64 + cues_body_size;
 
     if total_needed <= INITIAL_CUES_FETCH {
@@ -511,7 +515,7 @@ async fn fetch_cues_body<F: RangeFetcher>(probe: &[u8], cues_abs: u64, fetcher: 
 
     // Initial fetch was too small — fetch the complete Cues element.
     let buf = fetcher
-        .fetch(cues_abs, cues_abs + total_needed - 1)
+        .fetch(cues_abs, cues_abs.saturating_add(total_needed - 1))
         .await
         .map_err(Error::fetch)?;
     Ok((buf, body_start))
@@ -542,7 +546,10 @@ where
         .ok_or_else(|| Error::parse("Cues element not found in SeekHead or probe scan"))?;
 
     // Absolute byte position of the Cues element
-    let cues_abs = loc.segment_data_start + cues_offset;
+    let cues_abs = loc.segment_data_start.saturating_add(cues_offset);
+    if total_size.is_some_and(|total| cues_abs >= total) {
+        return Err(Error::parse("Cues element is beyond the end of the file"));
+    }
 
     let (cues_buf, cues_body_start) = fetch_cues_body(probe, cues_abs, fetcher).await?;
     let cues_slice = if cues_body_start <= cues_buf.len() {

@@ -779,7 +779,6 @@ pub async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .segment_size(1024 * 1024 * 10)    // 10 MB per segment
         .parallel_segments(8)               // 8 parallel segments per download
         .retry_attempts(5)                  // 5 retry attempts on failure
-        .max_buffer_size(1024 * 1024 * 20) // 20 MB maximum buffer
         .build();
 
     let libraries_dir = PathBuf::from("libs");
@@ -1020,7 +1019,8 @@ The system intelligently manages the application of metadata based on the file t
 
 - For standalone files (audio or audio+video), metadata is applied immediately during download.
 - For separate audio and video streams that will be combined later, metadata is not applied to individual files to avoid redundant work.
-- When combining audio and video streams with `combine_audio_and_video()`, complete metadata is applied to the final file, including information from both streams.
+- When the library downloads and combines the streams of a video itself, complete metadata is applied to the final file, including information from both streams.
+- `combine_audio_and_video()` only combines the two files you give it: it does not know which video they come from, so it adds no metadata.
 
 This optimized approach ensures that metadata is always present in the final file, while avoiding unnecessary processing of temporary files.
 
@@ -2483,25 +2483,22 @@ Three pre-configured profiles are available:
 
 **🐢 Conservative** (for connections < 50 Mbps)
 - 3 concurrent downloads
-- 4-8 parallel segments per file
+- 4 parallel segments per file
 - 5 MB segment size
-- 10 MB buffer
 - 2 concurrent playlist downloads
 - Best for: Standard internet, avoiding network congestion, limited bandwidth
 
 **⚖️ Balanced** (for connections 50-500 Mbps) - **Default**
 - 4 concurrent downloads
-- 5–20 parallel segments per file
+- 5 parallel segments per file
 - 8 MB segment size
-- 20 MB buffer
 - 3 concurrent playlist downloads
 - Best for: Most modern internet connections, general use
 
 **🚀 Aggressive** (for connections > 500 Mbps)
 - 6 concurrent downloads
-- 6–24 parallel segments per file
+- 6 parallel segments per file
 - 10 MB segment size
-- 30 MB buffer
 - 5 concurrent playlist downloads
 - Best for: High-bandwidth connections (fiber, gigabit), maximum speed
 
@@ -2586,7 +2583,6 @@ The speed optimization system includes several advanced features:
 - **Parallel Playlist Downloads**: Playlists are downloaded in parallel by default (previously sequential)
 - **Dynamic Segment Allocation**: Automatically adjusts the number of parallel segments based on file size
 - **Connection Pooling**: Reuses HTTP connections for better performance
-- **Intelligent Buffering**: Optimized buffer sizes based on your profile
 - **Async DNS** *(opt-in)*: Enable the `hickory-dns` feature for a fully async, pure-Rust DNS resolver
 
 **Expected Performance Gains:**
@@ -2767,9 +2763,9 @@ the audio container is compatible with the output format (e.g. AAC/m4a → mp4).
 
 | Profile | Parallel segments | Segment size | Use case |
 |---|---|---|---|
-| `Conservative` | 1–16 | 5 MB | < 50 Mbps connections |
-| `Balanced` *(default)* | 2–20 | 8 MB | Most modern connections |
-| `Aggressive` | 3–24 | 10 MB | Fibre / gigabit |
+| `Conservative` | 4 | 5 MB | < 50 Mbps connections |
+| `Balanced` *(default)* | 5 | 8 MB | Most modern connections |
+| `Aggressive` | 6 | 10 MB | Fibre / gigabit |
 
 See [PROFILING.md](PROFILING.md) for detailed micro-benchmarks.
 

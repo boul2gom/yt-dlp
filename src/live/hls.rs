@@ -16,6 +16,8 @@ pub struct HlsSegment {
     pub duration: f64,
     /// The media sequence number of this segment.
     pub sequence: u64,
+    /// URL of the initialization section this segment needs (`#EXT-X-MAP`, fragmented MP4 streams).
+    pub init_url: Option<String>,
 }
 
 impl fmt::Display for HlsSegment {
@@ -93,6 +95,65 @@ fn resolve_url(base: &str, uri: &str) -> String {
         })
 }
 
+/// Downloads and parses a playlist.
+///
+/// # Returns
+///
+/// The playlist and its final URL, to which its relative URIs refer.
+async fn fetch_playlist(client: &reqwest::Client, url: &str) -> Result<(m3u8_rs::Playlist, String)> {
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .and_then(|response| response.error_for_status())
+        .map_err(|e| Error::http(url, "fetching HLS playlist", e))?;
+    let final_url = response.url().to_string();
+    let body = response
+        .bytes()
+        .await
+        .map_err(|e| Error::http(url, "reading HLS playlist body", e))?;
+
+    let playlist = m3u8_rs::parse_playlist_res(&body).map_err(|e| Error::hls_parsing(url, format!("{e:?}")))?;
+    Ok((playlist, final_url))
+}
+
+/// Converts parsed segments, carrying over the tags that apply to all the segments after them.
+///
+/// # Errors
+///
+/// Returns an error for encrypted segments and byte ranges: saving them as they are would produce
+/// an unreadable file.
+fn convert_segments(
+    playlist_url: &str,
+    media_sequence: u64,
+    segments: Vec<m3u8_rs::MediaSegment>,
+) -> Result<Vec<HlsSegment>> {
+    let mut init_url = None;
+    let mut converted = Vec::with_capacity(segments.len());
+
+    for (sequence, segment) in (media_sequence..).zip(segments) {
+        let is_encrypted = segment.key.is_some_and(|key| key.method != m3u8_rs::KeyMethod::None);
+        let has_byte_range =
+            segment.byte_range.is_some() || segment.map.as_ref().is_some_and(|map| map.byte_range.is_some());
+        if is_encrypted || has_byte_range {
+            let reason = "encrypted segments and byte ranges are only supported by RecordingMethod::Fallback";
+            return Err(Error::hls_parsing(playlist_url, reason));
+        }
+
+        if let Some(map) = segment.map {
+            init_url = Some(resolve_url(playlist_url, &map.uri));
+        }
+        converted.push(HlsSegment {
+            url: resolve_url(playlist_url, &segment.uri),
+            duration: segment.duration as f64,
+            sequence,
+            init_url: init_url.clone(),
+        });
+    }
+
+    Ok(converted)
+}
+
 /// Fetches and parses an HLS master playlist.
 ///
 /// # Arguments
@@ -110,16 +171,8 @@ fn resolve_url(base: &str, uri: &str) -> String {
 pub async fn parse_master(client: &reqwest::Client, url: &str) -> Result<Vec<HlsVariant>> {
     tracing::debug!(url = url, "📡 Fetching HLS master playlist");
 
-    let body = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| Error::http(url, "fetching master playlist", e))?
-        .bytes()
-        .await
-        .map_err(|e| Error::http(url, "reading master playlist body", e))?;
-
-    let parsed = m3u8_rs::parse_playlist_res(&body).map_err(|e| Error::hls_parsing(url, format!("{e:?}")))?;
+    let (parsed, url) = fetch_playlist(client, url).await?;
+    let url = url.as_str();
 
     match parsed {
         m3u8_rs::Playlist::MasterPlaylist(master) => {
@@ -163,16 +216,8 @@ pub async fn parse_master(client: &reqwest::Client, url: &str) -> Result<Vec<Hls
 pub async fn parse_media(client: &reqwest::Client, url: &str) -> Result<HlsPlaylist> {
     tracing::debug!(url = url, "📡 Fetching HLS media playlist");
 
-    let body = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| Error::http(url, "fetching media playlist", e))?
-        .bytes()
-        .await
-        .map_err(|e| Error::http(url, "reading media playlist body", e))?;
-
-    let parsed = m3u8_rs::parse_playlist_res(&body).map_err(|e| Error::hls_parsing(url, format!("{e:?}")))?;
+    let (parsed, url) = fetch_playlist(client, url).await?;
+    let url = url.as_str();
 
     match parsed {
         m3u8_rs::Playlist::MediaPlaylist(media) => {
@@ -180,16 +225,7 @@ pub async fn parse_media(client: &reqwest::Client, url: &str) -> Result<HlsPlayl
             let target_duration = media.target_duration as f64;
             let is_endlist = media.end_list;
 
-            let segments: Vec<HlsSegment> = media
-                .segments
-                .into_iter()
-                .enumerate()
-                .map(|(i, seg)| HlsSegment {
-                    url: resolve_url(url, &seg.uri),
-                    duration: seg.duration as f64,
-                    sequence: media_sequence + i as u64,
-                })
-                .collect();
+            let segments = convert_segments(url, media_sequence, media.segments)?;
 
             let playlist = HlsPlaylist {
                 target_duration,

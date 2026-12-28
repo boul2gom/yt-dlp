@@ -143,7 +143,11 @@ impl MetadataManager {
             _ => MimeType::Jpeg,
         };
 
-        let tag_type = preferred_tag_type(extension);
+        // The native tags of WAV files cannot hold a picture
+        let tag_type = match extension {
+            "wav" => TagType::Id3v2,
+            _ => preferred_tag_type(extension),
+        };
         let file_path_clone = file_path.clone();
 
         task::spawn_blocking(move || {
@@ -158,6 +162,7 @@ impl MetadataManager {
                 .pic_type(PictureType::CoverFront)
                 .mime_type(mime)
                 .build();
+            tag.remove_picture_type(PictureType::CoverFront);
             tag.push_picture(picture);
 
             tagged

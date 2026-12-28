@@ -4,43 +4,65 @@
 //! output file. The loop stops on cancellation, stream end (`#EXT-X-ENDLIST`), or
 //! when the configured maximum duration elapses.
 
-use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
 
+use tokio::fs;
 use tokio::io::{AsyncWriteExt, BufWriter};
-use tokio::{fs, time};
 
-use super::super::core::{
-    LiveCore, LiveCoreConfig, RecordingStats, SegmentErrorMode, ZERO_U64, emit_live_progress, track_sequence,
-};
-use super::super::{RecordingConfig, hls};
+use super::super::core::{FragmentSink, LiveCore, LiveFragment, LiveStats};
+use super::super::{RecordingConfig, RecordingResult};
 use crate::error::{Error, Result};
 use crate::events::DownloadEvent;
 use crate::events::types::RecordingMethod;
+use crate::utils::fs::create_parent_dir;
 
-/// Buffered writer capacity for recording output.
+/// Buffer capacity for the output file writer (64 KB).
 const OUTPUT_BUFFER_CAPACITY: usize = 64 * 1024;
 
-/// Groups the two dedup data structures passed to [`LiveRecorder::write_segments`].
-struct SequenceTracker<'a> {
-    seen: &'a mut HashSet<u64>,
-    window: &'a mut VecDeque<u64>,
-}
-
-/// Reqwest-based live stream recorder.
+/// Reqwest-based live recorder.
 ///
-/// Downloads HLS segments in order and writes them to a single output file.
-/// Designed for live streams where the media playlist is continuously updated.
+/// Fetches HLS segments directly and appends them to a file.
 #[derive(Debug)]
 pub struct LiveRecorder {
     /// Shared recording state and logic.
     core: LiveCore,
-    /// The output file path.
+    /// Destination file path.
     output_path: PathBuf,
+}
+
+/// Appends the fragments to the output file.
+struct FileSink<'a> {
+    recorder: &'a LiveRecorder,
+    writer: BufWriter<fs::File>,
+}
+
+impl FragmentSink for FileSink<'_> {
+    async fn write(&mut self, fragment: LiveFragment) -> Result<bool> {
+        self.writer
+            .write_all(&fragment.data)
+            .await
+            .map_err(|e| Error::io_with_path("writing segment", &self.recorder.output_path, e))?;
+        Ok(true)
+    }
+
+    async fn flush(&mut self) -> Result<()> {
+        self.writer
+            .flush()
+            .await
+            .map_err(|e| Error::io_with_path("flushing output", &self.recorder.output_path, e))
+    }
+
+    fn progress_event(&self, stats: &LiveStats, bitrate_bps: f64) -> DownloadEvent {
+        DownloadEvent::LiveRecordingProgress {
+            video_id: self.recorder.core.video_id.clone(),
+            elapsed: stats.total_duration,
+            bytes_written: stats.total_bytes,
+            segments: stats.segments_downloaded,
+            bitrate_bps,
+        }
+    }
 }
 
 impl LiveRecorder {
@@ -50,9 +72,13 @@ impl LiveRecorder {
     ///
     /// * `config` - Common recording configuration (URL, output, duration, events).
     /// * `client` - Shared HTTP client.
+    ///
+    /// # Returns
+    ///
+    /// A new [`LiveRecorder`] instance.
     pub fn new(config: RecordingConfig, client: Arc<reqwest::Client>) -> Self {
         Self {
-            core: LiveCore::new(LiveCoreConfig {
+            core: LiveCore {
                 playlist_url: config.stream_url,
                 video_id: config.video_id,
                 quality: config.quality,
@@ -60,77 +86,31 @@ impl LiveRecorder {
                 cancellation_token: config.cancellation_token,
                 client,
                 event_bus: config.event_bus,
-            }),
+            },
             output_path: config.output_path,
         }
     }
 
-    /// Starts the recording loop.
+    /// Starts recording the live stream.
     ///
-    /// Polls the HLS media playlist at intervals of `target_duration / 2`,
-    /// downloads new segments, and appends them to the output file.
-    /// Stops when the cancellation token is triggered, the stream ends
-    /// (`#EXT-X-ENDLIST`), or the max duration is reached.
+    /// Blocks until the recording is stopped via cancellation, duration limit,
+    /// or stream end. A segment that cannot be fetched is skipped.
     ///
     /// # Errors
     ///
-    /// Returns an error if the playlist cannot be fetched, segments fail to download,
-    /// or the output file cannot be written.
+    /// Returns an error if the playlist cannot be read, the server stops answering, or the file
+    /// cannot be written. What was recorded until then stays in the output file.
     ///
     /// # Returns
     ///
-    /// A [`super::super::RecordingResult`] with recording statistics.
-    pub async fn record(&self) -> Result<super::super::RecordingResult> {
-        if let Some(parent) = self.output_path.parent() {
-            fs::create_dir_all(parent).await?;
-        }
-        let file = fs::File::create(&self.output_path)
-            .await
-            .map_err(|e| Error::io_with_path("creating recording output", &self.output_path, e))?;
-        let mut writer = BufWriter::with_capacity(OUTPUT_BUFFER_CAPACITY, file);
-
-        let stats = self.record_to_writer(&mut writer, &self.output_path).await?;
-
-        tracing::info!(
-            video_id = self.core.video_id,
-            total_bytes = stats.total_bytes,
-            segments = stats.segments_downloaded,
-            duration = ?stats.total_duration,
-            reason = stats.stop_reason,
-            "✅ Live recording stopped"
-        );
-
-        Ok(super::super::RecordingResult {
-            output_path: self.output_path.clone(),
-            total_bytes: stats.total_bytes,
-            total_duration: stats.total_duration,
-            segments_downloaded: stats.segments_downloaded,
-        })
-    }
-
-    async fn record_to_writer(
-        &self,
-        writer: &mut BufWriter<fs::File>,
-        output_path: &PathBuf,
-    ) -> Result<RecordingStats> {
-        self.record_loop(writer, output_path).await
-    }
-
-    async fn record_loop(&self, writer: &mut BufWriter<fs::File>, output_path: &PathBuf) -> Result<RecordingStats> {
-        let start = Instant::now();
-        let bytes_written = Arc::new(AtomicU64::new(ZERO_U64));
-        let mut segments_downloaded: u64 = ZERO_U64;
-        let mut seen_sequences: HashSet<u64> = HashSet::new();
-        let mut sequence_window: VecDeque<u64> = VecDeque::new();
-        let mut last_progress_nanos: u64 = ZERO_U64;
-
+    /// A [`RecordingResult`] with recording statistics.
+    pub async fn record(&self) -> Result<RecordingResult> {
         tracing::info!(
             url = self.core.playlist_url,
             video_id = self.core.video_id,
             max_duration = ?self.core.max_duration,
             "📥 Starting live recording (reqwest)"
         );
-
         self.core
             .event_bus
             .emit_if_subscribed(DownloadEvent::LiveRecordingStarted {
@@ -140,167 +120,55 @@ impl LiveRecorder {
                 method: RecordingMethod::Native,
             });
 
-        let initial = hls::parse_media(&self.core.client, &self.core.playlist_url).await?;
-        let poll_interval =
-            Duration::from_secs_f64(initial.target_duration / super::super::core::POLL_INTERVAL_DIVISOR);
-
-        for seg in &initial.segments {
-            track_sequence(seg.sequence, &mut seen_sequences, &mut sequence_window);
-        }
-
-        let initial_refs: Vec<&hls::HlsSegment> = initial.segments.iter().collect();
-        self.write_segments(
-            &initial_refs,
-            writer,
-            output_path,
-            &bytes_written,
-            &mut segments_downloaded,
-            &mut SequenceTracker {
-                seen: &mut seen_sequences,
-                window: &mut sequence_window,
-            },
-        )
-        .await?;
-
-        writer
-            .flush()
-            .await
-            .map_err(|e| Error::io_with_path("flushing output", output_path, e))?;
-
-        let stop_reason = loop {
-            if let Some(max) = self.core.max_duration
-                && start.elapsed() >= max
-            {
-                break "max duration reached".to_string();
-            }
-
-            tokio::select! {
-                _ = self.core.cancellation_token.cancelled() => {
-                    break "cancelled".to_string();
-                }
-                _ = time::sleep(poll_interval) => {}
-            }
-
-            let playlist = match hls::parse_media(&self.core.client, &self.core.playlist_url).await {
-                Ok(p) => p,
-                Err(e) => {
-                    tracing::warn!(error = %e, "HLS playlist fetch failed, retrying next cycle");
-                    continue;
-                }
-            };
-
-            if playlist.is_endlist && playlist.segments.iter().all(|s| seen_sequences.contains(&s.sequence)) {
-                break "stream ended".to_string();
-            }
-
-            let new_segments: Vec<_> = playlist
-                .segments
-                .iter()
-                .filter(|s| !seen_sequences.contains(&s.sequence))
-                .collect();
-
-            self.write_segments(
-                &new_segments,
-                writer,
-                output_path,
-                &bytes_written,
-                &mut segments_downloaded,
-                &mut SequenceTracker {
-                    seen: &mut seen_sequences,
-                    window: &mut sequence_window,
-                },
-            )
-            .await?;
-
-            writer
-                .flush()
-                .await
-                .map_err(|e| Error::io_with_path("flushing output", output_path, e))?;
-
-            emit_live_progress(
-                &self.core,
-                start,
-                &bytes_written,
-                segments_downloaded,
-                &mut last_progress_nanos,
-                |elapsed, bytes_written, segments, bitrate_bps| DownloadEvent::LiveRecordingProgress {
+        let result = self.record_to_file().await;
+        if let Err(error) = &result {
+            self.core
+                .event_bus
+                .emit_if_subscribed(DownloadEvent::LiveRecordingFailed {
                     video_id: self.core.video_id.clone(),
-                    elapsed,
-                    bytes_written,
-                    segments,
-                    bitrate_bps,
-                },
-            );
+                    error: error.to_string(),
+                });
+        }
+        result
+    }
 
-            if playlist.is_endlist {
-                break "stream ended".to_string();
-            }
+    async fn record_to_file(&self) -> Result<RecordingResult> {
+        create_parent_dir(&self.output_path).await?;
+        let file = fs::File::create(&self.output_path)
+            .await
+            .map_err(|e| Error::io_with_path("creating recording output", &self.output_path, e))?;
+        let mut sink = FileSink {
+            recorder: self,
+            writer: BufWriter::with_capacity(OUTPUT_BUFFER_CAPACITY, file),
         };
 
-        let total_duration = start.elapsed();
-        let total_bytes = bytes_written.load(Ordering::Relaxed);
+        let (stats, outcome) = self.core.run(None, &mut sink).await;
+        let reason = outcome?.as_str();
 
+        tracing::info!(
+            video_id = self.core.video_id,
+            total_bytes = stats.total_bytes,
+            segments = stats.segments_downloaded,
+            duration = ?stats.total_duration,
+            reason = reason,
+            "✅ Live recording stopped"
+        );
         self.core
             .event_bus
             .emit_if_subscribed(DownloadEvent::LiveRecordingStopped {
                 video_id: self.core.video_id.clone(),
-                reason: stop_reason.clone(),
+                reason: reason.to_string(),
                 output_path: self.output_path.clone(),
-                total_bytes,
-                total_duration,
+                total_bytes: stats.total_bytes,
+                total_duration: stats.total_duration,
             });
 
-        Ok(RecordingStats {
-            total_bytes,
-            total_duration,
-            segments_downloaded,
-            stop_reason,
+        Ok(RecordingResult {
+            output_path: self.output_path.clone(),
+            total_bytes: stats.total_bytes,
+            total_duration: stats.total_duration,
+            segments_downloaded: stats.segments_downloaded,
         })
-    }
-
-    /// Downloads and appends a slice of HLS segments to `writer`.
-    ///
-    /// Iterates over `segments` in order. Stops early (without error) if the
-    /// cancellation token is triggered. Each segment's byte count is added to
-    /// `bytes_written`, its sequence number registered via [`track_sequence`], and
-    /// `segments_downloaded` is incremented.
-    ///
-    /// # Arguments
-    ///
-    /// * `segments` - Ordered segment references to download.
-    /// * `writer` - Buffered file writer to append segment data to.
-    /// * `output_path` - Used only for I/O error context.
-    /// * `bytes_written` - Running total of bytes written (updated atomically).
-    /// * `segments_downloaded` - Running segment count (incremented for each segment).
-    /// * `tracker` - Dedup state (seen-sequence set + eviction window).
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if fetching a segment or writing to the file fails.
-    async fn write_segments(
-        &self,
-        segments: &[&hls::HlsSegment],
-        writer: &mut BufWriter<fs::File>,
-        output_path: &PathBuf,
-        bytes_written: &Arc<AtomicU64>,
-        segments_downloaded: &mut u64,
-        tracker: &mut SequenceTracker<'_>,
-    ) -> Result<()> {
-        for seg in segments {
-            if self.core.cancellation_token.is_cancelled() {
-                break;
-            }
-
-            let fragment = self.core.fetch_fragment(seg, SegmentErrorMode::Recording).await?;
-            writer
-                .write_all(&fragment.data)
-                .await
-                .map_err(|e| Error::io_with_path("writing segment", output_path, e))?;
-            bytes_written.fetch_add(fragment.data.len() as u64, Ordering::Relaxed);
-            *segments_downloaded += 1;
-            track_sequence(seg.sequence, tracker.seen, tracker.window);
-        }
-        Ok(())
     }
 }
 

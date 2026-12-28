@@ -249,7 +249,9 @@ pub fn is_http_error_retryable(error: &reqwest::Error) -> bool {
     let is_timeout = error.is_timeout();
     let is_connect = error.is_connect();
     let is_request = error.is_request();
-    if is_timeout || is_connect || is_request {
+    // The connection was cut while the body was being received
+    let is_interrupted = error.is_body() || error.is_decode();
+    if is_timeout || is_connect || is_request || is_interrupted {
         return true;
     }
 

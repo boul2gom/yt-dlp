@@ -17,7 +17,6 @@ fn display_download_stats_shows_key_counts() {
         canceled: 1,
         queued: 0,
         total_bytes: 1024 * 1024,
-        total_retries: 3,
         total_duration: Duration::from_secs(60),
         avg_duration: Some(Duration::from_secs(8)),
         avg_speed_bytes_per_sec: Some(100_000.0),
@@ -40,7 +39,6 @@ fn create_download_stats_zero_activity_has_none_fields() {
         canceled: 0,
         queued: 0,
         total_bytes: 0,
-        total_retries: 0,
         total_duration: Duration::ZERO,
         avg_duration: None,
         avg_speed_bytes_per_sec: None,
@@ -213,7 +211,6 @@ fn display_download_snapshot_shows_key_fields() {
         duration: Some(Duration::from_secs(10)),
         queue_wait: Some(Duration::from_millis(100)),
         peak_speed_bytes_per_sec: 1_000_000.0,
-        retry_count: 0,
     };
     let display = format!("{}", snap);
     assert!(display.contains("7"));
@@ -234,7 +231,6 @@ fn display_global_snapshot_shows_active_count() {
             canceled: 0,
             queued: 0,
             total_bytes: 100_000,
-            total_retries: 0,
             total_duration: Duration::from_secs(20),
             avg_duration: Some(Duration::from_secs(5)),
             avg_speed_bytes_per_sec: Some(5_000.0),

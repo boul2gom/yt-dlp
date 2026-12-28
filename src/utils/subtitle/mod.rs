@@ -1,6 +1,8 @@
 pub mod subtitle_converter;
 pub mod subtitle_validator;
 
+use std::path::Path;
+
 use crate::error::{Error, Result};
 use crate::model::caption::Extension;
 
@@ -40,4 +42,10 @@ pub fn detect_subtitle_format(content: &str) -> Result<Extension> {
         format_id: "unknown".to_string(),
         reason: "Could not detect subtitle format".to_string(),
     })
+}
+
+/// Reads a subtitle file, without the byte order mark that many editors add.
+async fn read_subtitle(path: &Path) -> Result<String> {
+    let content = tokio::fs::read_to_string(path).await?;
+    Ok(content.trim_start_matches('\u{feff}').to_string())
 }

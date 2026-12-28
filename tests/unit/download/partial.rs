@@ -38,6 +38,13 @@ fn time_range_negative_start_returns_err() {
 }
 
 #[test]
+fn time_range_rejects_values_that_are_not_finite() {
+    assert!(PartialRange::time_range(0.0, f64::NAN).is_err());
+    assert!(PartialRange::time_range(f64::NAN, 10.0).is_err());
+    assert!(PartialRange::time_range(0.0, f64::INFINITY).is_err());
+}
+
+#[test]
 fn time_range_start_equals_end_returns_err() {
     assert!(PartialRange::time_range(30.0, 30.0).is_err());
 }

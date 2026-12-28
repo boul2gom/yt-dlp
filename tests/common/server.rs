@@ -1,5 +1,5 @@
-use wiremock::matchers::{header_exists, method, path, path_regex};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::matchers::{method, path, path_regex};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 use super::fixtures;
 
@@ -48,6 +48,28 @@ pub async fn setup_hls_server() -> MockServer {
     server
 }
 
+/// Answers with `body`, or with the requested part of it, like a real file server.
+pub fn serve_ranges(body: Vec<u8>) -> impl Fn(&Request) -> ResponseTemplate {
+    move |request| {
+        let range = request
+            .headers
+            .get("range")
+            .and_then(|value| value.to_str().ok()?.strip_prefix("bytes=")?.split_once('-'));
+        let Some((start, end)) = range else {
+            return ResponseTemplate::new(200).set_body_bytes(body.clone());
+        };
+
+        let start: usize = start.parse().expect("invalid range start");
+        let end = end.parse().unwrap_or(usize::MAX).min(body.len().saturating_sub(1));
+        if start > end {
+            return ResponseTemplate::new(416);
+        }
+        ResponseTemplate::new(206)
+            .insert_header("Content-Range", format!("bytes {start}-{end}/{}", body.len()))
+            .set_body_bytes(&body[start..=end])
+    }
+}
+
 /// Sets up a mock HTTP server that serves media files, HLS playlists, and thumbnails.
 pub async fn setup_media_server() -> MockServer {
     let server = MockServer::start().await;
@@ -56,29 +78,7 @@ pub async fn setup_media_server() -> MockServer {
     // Serve a generic media file for all /media/* requests
     Mock::given(method("GET"))
         .and(path_regex(r"^/media/.*"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_bytes(media_bytes.clone())
-                .insert_header("Content-Type", "application/octet-stream")
-                .insert_header("Accept-Ranges", "bytes"),
-        )
-        .mount(&server)
-        .await;
-
-    // Range request support for partial downloads
-    Mock::given(method("GET"))
-        .and(path_regex(r"^/media/.*"))
-        .and(header_exists("Range"))
-        .respond_with(
-            ResponseTemplate::new(206)
-                .set_body_bytes(media_bytes[..1024.min(media_bytes.len())].to_vec())
-                .insert_header("Content-Type", "application/octet-stream")
-                .insert_header(
-                    "Content-Range",
-                    format!("bytes 0-{}/{}", 1023.min(media_bytes.len() - 1), media_bytes.len()),
-                )
-                .insert_header("Accept-Ranges", "bytes"),
-        )
+        .respond_with(serve_ranges(media_bytes.clone()))
         .mount(&server)
         .await;
 

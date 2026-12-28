@@ -91,7 +91,18 @@ jobs:
           components: clippy
 
       - name: 🦀 Check with Clippy
-        run: cargo clippy --workspace --all-features -- -D warnings
+        run: cargo clippy --workspace --all-features --all-targets -- -D warnings
+
+      - name: 🦀 Check the build without any cache feature
+        run: cargo check --no-default-features --features rustls
+
+      - name: 🦀 Check each optional feature alone, tests included
+        run: |
+          for feature in cache-memory cache-json cache-redb cache-redis hooks webhooks statistics live-recording live-streaming; do
+            echo "::group::$feature"
+            cargo clippy --no-default-features --features "rustls,$feature" --all-targets -- -D warnings
+            echo "::endgroup::"
+          done
 
       - name: 📦 Build test targets
         run: cargo test --no-run --test unit --test integration --all-features
@@ -101,6 +112,33 @@ jobs:
 
       - name: 🔗 Run integration tests
         run: cargo test --test integration --all-features
+
+  other-platforms:
+    name: 🖥️ Test on ${{ matrix.os }}
+    needs: [check-spell]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CLICOLOR: 1
+    permissions:
+      contents: read
+    steps:
+      - name: 📁 Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: 📦 Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "yt-dlp"
+
+      - name: 🛠️ Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: 🧪 Run unit and integration tests
+        run: cargo test --test unit --test integration --all-features
 
   doc-tests:
     name: 📚 Test docs
@@ -124,6 +162,11 @@ jobs:
 
       - name: 📚 Run doc tests
         run: cargo test --doc --workspace --all-features
+
+      - name: 📚 Check the links of the documentation
+        run: cargo doc --workspace --all-features --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   analysis:
     name: 🔍 Static analysis

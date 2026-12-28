@@ -81,7 +81,6 @@ pub enum DownloadEvent {
         download_id: u64,
         url: String,
         error: String,
-        retry_count: u32,
     },
 
     /// Download was canceled

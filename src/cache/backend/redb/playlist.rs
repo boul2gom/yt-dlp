@@ -215,7 +215,14 @@ impl PlaylistBackend for RedbPlaylistCache {
         let ttl = self.ttl;
 
         tokio::task::spawn_blocking(move || {
-            clean_redb_table(&db, PLAYLISTS, ttl, &std::path::PathBuf::new(), "playlist")
+            clean_redb_table(
+                &db,
+                PLAYLISTS,
+                ttl,
+                std::path::Path::new(""),
+                Some(PLAYLIST_URL_INDEX),
+                "playlist",
+            )
         })
         .await
         .map_err(|e| crate::error::Error::runtime("redb clean playlists", e))?

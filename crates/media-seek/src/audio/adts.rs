@@ -83,6 +83,7 @@ pub(crate) fn parse(probe: &[u8]) -> Result<ContainerIndex> {
     Ok(ContainerIndex {
         init_end_byte: 0,
         inner: Inner::Linear {
+            data_start: 0,
             byte_rate,
             block_align: 1,
         },

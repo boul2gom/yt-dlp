@@ -7,13 +7,12 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use regex::Regex;
-use tokio::fs;
 
 use crate::error::Result;
 use crate::model::caption::Extension;
 
-static VTT_TIMESTAMP_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(\d{2}):(\d{2}):(\d{2})\.(\d{3})\s+-->\s+(\d{2}):(\d{2}):(\d{2})\.(\d{3})")
+pub(super) static VTT_TIMESTAMP_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:(\d{2,}):)?(\d{2}):(\d{2})\.(\d{3})\s+-->\s+(?:(\d{2,}):)?(\d{2}):(\d{2})\.(\d{3})")
         .expect("valid VTT timestamp regex")
 });
 
@@ -129,7 +128,7 @@ pub async fn validate_subtitle(subtitle_path: impl AsRef<Path>) -> Result<Valida
     }
 
     // Check if file is readable
-    let content = match fs::read_to_string(subtitle_path).await {
+    let content = match super::read_subtitle(subtitle_path).await {
         Ok(content) => content,
         Err(e) => {
             return Ok(ValidationResult::invalid(vec![format!(
@@ -204,7 +203,9 @@ pub fn is_format_compatible(subtitle_format: &Extension, container_format: &str)
 
 /// Helper to parse timestamp captures
 fn parse_timestamp(caps: &regex::Captures, offset: usize) -> f64 {
-    let h: f64 = caps[offset + 1].parse().unwrap_or(0.0);
+    let h: f64 = caps
+        .get(offset + 1)
+        .map_or(0.0, |hours| hours.as_str().parse().unwrap_or(0.0));
     let m: f64 = caps[offset + 2].parse().unwrap_or(0.0);
     let s: f64 = caps[offset + 3].parse().unwrap_or(0.0);
     let ms: f64 = caps[offset + 4].parse().unwrap_or(0.0);

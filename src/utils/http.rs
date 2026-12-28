@@ -17,7 +17,7 @@ use crate::error::{Error, Result};
 const HTTP_POOL_IDLE_TIMEOUT_SECS: u64 = 90;
 const HTTP_POOL_MAX_IDLE_PER_HOST: usize = 32;
 const HTTP_TCP_KEEPALIVE_SECS: u64 = 60;
-const REQUEST_TIMEOUT_SECS: u64 = 60;
+const READ_TIMEOUT_SECS: u64 = 60;
 const CONNECT_TIMEOUT_SECS: u64 = 10;
 
 const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
@@ -26,6 +26,8 @@ const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Appl
 #[derive(Debug, Clone, Default)]
 pub struct HttpClientConfig<'a> {
     pub proxy: Option<&'a ProxyConfig>,
+    /// Limit for a whole request, body included. By default only a silent server is given up on,
+    /// so that large files can take as long as they need.
     pub timeout: Option<Duration>,
     pub user_agent: Option<String>,
     pub default_headers: Option<HeaderMap>,
@@ -59,11 +61,9 @@ impl fmt::Display for HttpClientConfig<'_> {
 ///
 /// Returns an error if the proxy configuration is invalid or the HTTP client cannot be built.
 pub fn build_http_client(config: HttpClientConfig) -> Result<Arc<Client>> {
-    let timeout = config.timeout.unwrap_or(Duration::from_secs(REQUEST_TIMEOUT_SECS));
-
     tracing::debug!(
         has_proxy = config.proxy.is_some(),
-        timeout_secs = timeout.as_secs(),
+        timeout_secs = ?config.timeout.map(|t| t.as_secs()),
         pool_idle_timeout_secs = HTTP_POOL_IDLE_TIMEOUT_SECS,
         max_idle_per_host = HTTP_POOL_MAX_IDLE_PER_HOST,
         http2 = config.http2_adaptive_window,
@@ -71,13 +71,23 @@ pub fn build_http_client(config: HttpClientConfig) -> Result<Arc<Client>> {
     );
 
     let mut builder = Client::builder()
-        .timeout(timeout)
+        .read_timeout(Duration::from_secs(READ_TIMEOUT_SECS))
         .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
         .pool_idle_timeout(Duration::from_secs(HTTP_POOL_IDLE_TIMEOUT_SECS))
         .pool_max_idle_per_host(HTTP_POOL_MAX_IDLE_PER_HOST)
         .tcp_keepalive(Duration::from_secs(HTTP_TCP_KEEPALIVE_SECS))
         .tcp_nodelay(true)
-        .user_agent(config.user_agent.as_deref().unwrap_or(DEFAULT_USER_AGENT));
+        .user_agent(
+            config
+                .user_agent
+                .as_deref()
+                .filter(|ua| !ua.is_empty())
+                .unwrap_or(DEFAULT_USER_AGENT),
+        );
+
+    if let Some(timeout) = config.timeout {
+        builder = builder.timeout(timeout);
+    }
 
     if config.http2_adaptive_window {
         builder = builder.http2_adaptive_window(true);

@@ -94,6 +94,7 @@ async fn detect_via_ytdlp(url: &str, executable_path: &Path) -> Result<String> {
         "--dump-single-json".to_string(),
         "--simulate".to_string(),
         "--no-warnings".to_string(),
+        "--".to_string(),
         url.to_string(),
     ];
 

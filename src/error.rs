@@ -173,10 +173,6 @@ pub enum Error {
     #[error("No subtitles available for video {video_id} in language '{language}'")]
     SubtitleNotAvailable { video_id: String, language: String },
 
-    /// The URL has expired and needs to be refreshed.
-    #[error("URL expired")]
-    UrlExpired,
-
     // ==================== Path & Security Errors ====================
     /// Path validation failed due to security concerns.
     ///
@@ -352,6 +348,15 @@ impl Error {
             operation: operation_str,
             path: Some(path_buf),
             source,
+        }
+    }
+
+    /// Returns the HTTP status that caused this error, if any.
+    pub fn http_status(&self) -> Option<u16> {
+        match self {
+            Self::UnexpectedStatus { status, .. } => Some(*status),
+            Self::Http { source, .. } => source.status().map(|status| status.as_u16()),
+            _ => None,
         }
     }
 

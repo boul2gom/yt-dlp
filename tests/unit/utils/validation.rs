@@ -198,3 +198,19 @@ fn sanitize_path_deeply_nested_valid() {
     let result = sanitize_path("a/b/c/d/e/file.mp4").unwrap();
     assert_eq!(result.to_str().unwrap(), "a/b/c/d/e/file.mp4");
 }
+
+#[test]
+fn sanitize_filename_fits_in_the_limit_of_filesystems() {
+    // 100 characters, the longest title on YouTube, but 300 bytes
+    let title = "\u{8a9e}".repeat(100);
+
+    let name = sanitize_filename(&format!("{title}.en.vtt"));
+    assert!(name.len() <= 200 && name.ends_with("\u{8a9e}.vtt"), "{name}");
+    assert!(sanitize_filename(&title).len() <= 200);
+}
+
+#[test]
+fn sanitize_filename_never_designates_a_directory() {
+    assert_eq!(sanitize_filename("..."), "download");
+    assert_eq!(sanitize_filename("."), "download");
+}

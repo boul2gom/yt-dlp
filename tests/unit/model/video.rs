@@ -147,7 +147,7 @@ fn reel_fixture_deserializes() {
     assert_eq!(video.id, "DVWFcoHjsnI");
     assert_eq!(video.channel.as_deref(), Some("dustinmotors"));
     assert_eq!(video.formats.len(), 7);
-    assert_eq!(video.duration, Some(12));
+    assert_eq!(video.duration, Some(12.0));
 }
 
 // ============================== Short video fixture ==============================
@@ -157,7 +157,7 @@ fn short_video_fixture_is_short() {
     let video = fixtures::load_short_video_fixture();
     assert_eq!(video.id, "wBe97k57KxY");
     assert_eq!(video.media_type.as_deref(), Some("short"));
-    assert_eq!(video.duration, Some(77));
+    assert_eq!(video.duration, Some(77.0));
     assert_eq!(video.channel.as_deref(), Some("Underscore_"));
 }
 
@@ -271,4 +271,36 @@ fn video_are_format_urls_fresh_with_future_available_at() {
     // When available_at is ancient (> 6 hours ago), it is considered expired
     video.formats[1].available_at = Some(now - 7 * 3600);
     assert!(!video.are_format_urls_fresh());
+}
+
+// ============================== Sites other than YouTube ==============================
+
+#[test]
+fn video_with_floats_nulls_and_malformed_items_is_usable() {
+    let mut json: serde_json::Value = serde_json::from_str(&fixtures::load_json_string("video.json")).unwrap();
+    let expected_formats = json["formats"].as_array().unwrap().len();
+    json["duration"] = 12.5.into();
+    json["timestamp"] = 1_700_000_000.0.into();
+    json["release_timestamp"] = 1_700_000_001.0.into();
+    json["formats"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"format_id": 1}));
+    json["formats"][0]["downloader_options"] = serde_json::json!({"ffmpeg_args": ["-re"]});
+    json["formats"][1]["fragments"] = serde_json::json!([{"path": "init.mp4"}, {"path": "1.m4s", "duration": 5.0}]);
+    json["thumbnails"] = serde_json::json!([{"id": "0", "url": "https://example.com/t.jpg"}, {"id": "no-url"}]);
+    json["subtitles"] =
+        serde_json::json!({"en": [{"ext": "srt", "data": "inline"}, {"ext": "vtt", "url": "https://example.com/s"}]});
+    for key in ["tags", "categories", "automatic_captions", "chapters", "age_limit"] {
+        json[key] = serde_json::Value::Null;
+    }
+
+    let video: Video = serde_json::from_value(json).expect("the video should be readable");
+
+    assert_eq!(video.duration, Some(12.5));
+    assert_eq!(video.upload_date, Some(1_700_000_000));
+    assert_eq!(video.release_timestamp, Some(1_700_000_001));
+    assert_eq!(video.formats.len(), expected_formats);
+    assert_eq!(video.thumbnails.len(), 1);
+    assert_eq!(video.subtitles["en"].len(), 1);
 }

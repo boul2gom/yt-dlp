@@ -5,7 +5,7 @@
 //! process restarts.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use moka::future::Cache;
 
@@ -165,17 +165,19 @@ impl PlaylistBackend for MokaPlaylistCache {
 /// In-memory Moka file cache.
 #[derive(Debug, Clone)]
 pub struct MokaFileCache {
+    cache_dir: PathBuf,
     files: Cache<String, CachedFile>,
     thumbnails: Cache<String, CachedThumbnail>,
 }
 
 impl MokaFileCache {
     /// Creates a new in-memory Moka file cache.
-    pub async fn new(_cache_dir: PathBuf, ttl: Option<u64>) -> Result<Self> {
+    pub async fn new(cache_dir: PathBuf, ttl: Option<u64>) -> Result<Self> {
         let ttl_secs = ttl.unwrap_or(DEFAULT_FILE_TTL);
         let ttl_duration = Duration::from_secs(ttl_secs);
 
         Ok(Self {
+            cache_dir,
             files: Cache::builder()
                 .max_capacity(FILE_CAPACITY)
                 .time_to_live(ttl_duration)
@@ -186,15 +188,31 @@ impl MokaFileCache {
                 .build(),
         })
     }
+
+    /// Locates the file described by an entry, or `None` if it no longer exists or was changed.
+    ///
+    /// Without a persistent layer the stored path is that of the file of the user, who may have
+    /// replaced it since.
+    fn locate(&self, relative_path: &str, filesize: i64, cached_at: i64) -> Option<PathBuf> {
+        let path = self.cache_dir.join(relative_path);
+        let metadata = path.metadata().ok().filter(|metadata| metadata.is_file())?;
+        if metadata.len() != filesize as u64 {
+            return None;
+        }
+
+        let modified = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
+        let is_unchanged = cfg!(persistent_cache) || modified <= cached_at as u64;
+        is_unchanged.then_some(path)
+    }
 }
 
 impl FileBackend for MokaFileCache {
     async fn get_by_hash(&self, hash: &str) -> Result<Option<(CachedFile, PathBuf)>> {
         tracing::debug!(hash = hash, "🔍 Looking for file in memory cache by hash");
 
-        Ok(self.files.get(hash).await.map(|cached| {
-            let path = PathBuf::from(&cached.relative_path);
-            (cached, path)
+        Ok(self.files.get(hash).await.and_then(|cached| {
+            let path = self.locate(&cached.relative_path, cached.filesize, cached.cached_at)?;
+            Some((cached, path))
         }))
     }
 
@@ -206,8 +224,11 @@ impl FileBackend for MokaFileCache {
         );
 
         for (_, cached) in &self.files {
-            if cached.video_id.as_deref() == Some(video_id) && cached.format_id.as_deref() == Some(format_id) {
-                return Ok(Some((cached.clone(), PathBuf::from(&cached.relative_path))));
+            if cached.video_id.as_deref() == Some(video_id)
+                && cached.format_id.as_deref() == Some(format_id)
+                && let Some(path) = self.locate(&cached.relative_path, cached.filesize, cached.cached_at)
+            {
+                return Ok(Some((cached, path)));
             }
         }
 
@@ -227,8 +248,11 @@ impl FileBackend for MokaFileCache {
         );
 
         for (_, cached) in &self.files {
-            if cached.video_id.as_deref() == Some(video_id) && cached.matches_preferences(preferences) {
-                return Ok(Some((cached.clone(), PathBuf::from(&cached.relative_path))));
+            if cached.video_id.as_deref() == Some(video_id)
+                && cached.matches_preferences(preferences)
+                && let Some(path) = self.locate(&cached.relative_path, cached.filesize, cached.cached_at)
+            {
+                return Ok(Some((cached, path)));
             }
         }
 
@@ -242,7 +266,7 @@ impl FileBackend for MokaFileCache {
             "⚙️ Caching file metadata to memory backend"
         );
 
-        let path = PathBuf::from(&file.relative_path);
+        let path = self.cache_dir.join(&file.relative_path);
         self.files.insert(file.id.clone(), file).await;
         Ok(path)
     }
@@ -267,8 +291,10 @@ impl FileBackend for MokaFileCache {
         );
 
         for (_, cached) in &self.thumbnails {
-            if cached.video_id == video_id {
-                return Ok(Some((cached.clone(), PathBuf::from(&cached.relative_path))));
+            if cached.video_id == video_id
+                && let Some(path) = self.locate(&cached.relative_path, cached.filesize, cached.cached_at)
+            {
+                return Ok(Some((cached, path)));
             }
         }
 
@@ -282,7 +308,7 @@ impl FileBackend for MokaFileCache {
             "⚙️ Caching thumbnail metadata to memory backend"
         );
 
-        let path = PathBuf::from(&thumbnail.relative_path);
+        let path = self.cache_dir.join(&thumbnail.relative_path);
         self.thumbnails.insert(thumbnail.id.clone(), thumbnail).await;
         Ok(path)
     }
@@ -295,8 +321,11 @@ impl FileBackend for MokaFileCache {
         );
 
         for (_, cached) in &self.files {
-            if cached.video_id.as_deref() == Some(video_id) && cached.language_code.as_deref() == Some(language) {
-                return Ok(Some((cached.clone(), PathBuf::from(&cached.relative_path))));
+            if cached.video_id.as_deref() == Some(video_id)
+                && cached.language_code.as_deref() == Some(language)
+                && let Some(path) = self.locate(&cached.relative_path, cached.filesize, cached.cached_at)
+            {
+                return Ok(Some((cached, path)));
             }
         }
 

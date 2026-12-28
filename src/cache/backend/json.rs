@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::{
     DEFAULT_FILE_TTL, DEFAULT_PLAYLIST_TTL, DEFAULT_VIDEO_TTL, FileBackend, PlaylistBackend, VideoBackend,
-    copy_to_cache, url_hash,
+    cached_copy_path, copy_to_cache, url_hash,
 };
 
 /// An expired JSON cache entry found during a directory scan.
@@ -489,8 +489,7 @@ impl JsonFileCache {
             if let Ok(cached) = serde_json::from_str::<CachedFile>(&content)
                 && is_expired(cached.cached_at, self.ttl)
             {
-                let file_path = self.cache_dir.join(&cached.relative_path);
-                if file_path.exists() {
+                if let Some(file_path) = cached_copy_path(&self.cache_dir, &cached.relative_path) {
                     let _ = tokio::fs::remove_file(file_path).await;
                 }
                 let _ = tokio::fs::remove_file(entry.path()).await;
@@ -515,8 +514,7 @@ impl JsonFileCache {
             if let Ok(cached) = serde_json::from_str::<CachedThumbnail>(&content)
                 && is_expired(cached.cached_at, self.ttl)
             {
-                let file_path = self.cache_dir.join(&cached.relative_path);
-                if file_path.exists() {
+                if let Some(file_path) = cached_copy_path(&self.cache_dir, &cached.relative_path) {
                     let _ = tokio::fs::remove_file(file_path).await;
                 }
                 let _ = tokio::fs::remove_file(entry.path()).await;
@@ -550,8 +548,7 @@ impl FileBackend for JsonFileCache {
                 return Ok(None);
             }
 
-            let file_path = self.cache_dir.join(&cached.relative_path);
-            if file_path.exists() {
+            if let Some(file_path) = cached_copy_path(&self.cache_dir, &cached.relative_path) {
                 tracing::debug!(
                     hash = hash,
                     filename = cached.filename,
@@ -586,8 +583,7 @@ impl FileBackend for JsonFileCache {
                     if is_expired(cached.cached_at, self.ttl) {
                         continue;
                     }
-                    let file_path = self.cache_dir.join(&cached.relative_path);
-                    if file_path.exists() {
+                    if let Some(file_path) = cached_copy_path(&self.cache_dir, &cached.relative_path) {
                         return Ok(Some((cached, file_path)));
                     }
                 }
@@ -622,8 +618,7 @@ impl FileBackend for JsonFileCache {
                     if is_expired(cached.cached_at, self.ttl) {
                         continue;
                     }
-                    let file_path = self.cache_dir.join(&cached.relative_path);
-                    if file_path.exists() {
+                    if let Some(file_path) = cached_copy_path(&self.cache_dir, &cached.relative_path) {
                         return Ok(Some((cached, file_path)));
                     }
                 }
@@ -662,11 +657,10 @@ impl FileBackend for JsonFileCache {
         if meta_path.exists() {
             // Read to get relative path and delete file
             let content = tokio::fs::read_to_string(&meta_path).await?;
-            if let Ok(cached) = serde_json::from_str::<CachedFile>(&content) {
-                let file_path = self.cache_dir.join(&cached.relative_path);
-                if file_path.exists() {
-                    tokio::fs::remove_file(file_path).await?;
-                }
+            if let Ok(cached) = serde_json::from_str::<CachedFile>(&content)
+                && let Some(file_path) = cached_copy_path(&self.cache_dir, &cached.relative_path)
+            {
+                tokio::fs::remove_file(file_path).await?;
             }
             tokio::fs::remove_file(meta_path).await?;
         }
@@ -707,8 +701,7 @@ impl FileBackend for JsonFileCache {
                     if is_expired(cached.cached_at, self.ttl) {
                         continue;
                     }
-                    let file_path = self.cache_dir.join(&cached.relative_path);
-                    if file_path.exists() {
+                    if let Some(file_path) = cached_copy_path(&self.cache_dir, &cached.relative_path) {
                         return Ok(Some((cached, file_path)));
                     }
                 }
@@ -777,6 +770,6 @@ async fn try_match_subtitle_entry(
     if is_expired(cached.cached_at, ttl) {
         return None;
     }
-    let file_path = cache_dir.join(&cached.relative_path);
-    file_path.exists().then_some((cached, file_path))
+    let file_path = cached_copy_path(cache_dir, &cached.relative_path)?;
+    Some((cached, file_path))
 }

@@ -128,16 +128,6 @@ impl MetadataManager {
     pub(crate) fn get_file_extension(file_path: impl Into<PathBuf>) -> Result<String> {
         crate::utils::fs::try_extension(&file_path.into())
     }
-
-    /// Create a temporary output path for metadata processing.
-    ///
-    /// Delegates to [`crate::utils::fs::create_temp_path`].
-    pub(crate) fn create_temp_output_path(
-        file_path: impl Into<PathBuf>,
-        file_format: &str,
-    ) -> crate::error::Result<PathBuf> {
-        Ok(crate::utils::fs::create_temp_path(&file_path.into(), file_format))
-    }
 }
 
 impl Default for MetadataManager {

@@ -9,11 +9,12 @@ use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
 
-use super::super::RecordingConfig;
-use crate::error::Result;
+use super::super::{RecordingConfig, RecordingResult};
+use crate::error::{Error, Result};
 use crate::events::DownloadEvent;
 use crate::events::types::RecordingMethod;
 use crate::executor::Executor;
+use crate::utils::fs::create_parent_dir;
 
 /// FFmpeg-based live stream recorder.
 ///
@@ -37,6 +38,8 @@ pub struct FfmpegLiveRecorder {
     event_bus: crate::events::EventBus,
     /// Quality label for event metadata.
     quality: String,
+    /// FFmpeg options placed before the input URL.
+    input_args: Vec<String>,
 }
 
 impl FfmpegLiveRecorder {
@@ -56,7 +59,18 @@ impl FfmpegLiveRecorder {
             max_duration: config.max_duration,
             cancellation_token: config.cancellation_token,
             event_bus: config.event_bus,
+            input_args: Vec::new(),
         }
+    }
+
+    /// Sets FFmpeg options for reading the stream, such as `-headers` or `-http_proxy`.
+    ///
+    /// # Arguments
+    ///
+    /// * `args` - Options placed before the input URL.
+    pub fn with_input_args(mut self, args: Vec<String>) -> Self {
+        self.input_args = args;
+        self
     }
 
     /// Starts the FFmpeg recording.
@@ -72,10 +86,8 @@ impl FfmpegLiveRecorder {
     ///
     /// # Returns
     ///
-    /// A [`super::super::RecordingResult`] with recording statistics.
-    pub async fn record(&self) -> Result<super::super::RecordingResult> {
-        let start = Instant::now();
-
+    /// A [`RecordingResult`] with recording statistics.
+    pub async fn record(&self) -> Result<RecordingResult> {
         tracing::info!(
             url = self.stream_url,
             video_id = self.video_id,
@@ -91,22 +103,28 @@ impl FfmpegLiveRecorder {
             method: RecordingMethod::Fallback,
         });
 
-        // Ensure output directory exists
-        if let Some(parent) = self.output_path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
+        let result = self.run_ffmpeg().await;
+        if let Err(error) = &result {
+            self.event_bus.emit_if_subscribed(DownloadEvent::LiveRecordingFailed {
+                video_id: self.video_id.clone(),
+                error: error.to_string(),
+            });
         }
+        result
+    }
 
-        // Build FFmpeg args: -i <url> -c copy [-t duration] -y <output>
-        let mut args: Vec<String> = vec![
-            "-i".to_string(),
-            self.stream_url.clone(),
-            "-c".to_string(),
-            "copy".to_string(),
-        ];
+    async fn run_ffmpeg(&self) -> Result<RecordingResult> {
+        let start = Instant::now();
+        create_parent_dir(&self.output_path).await?;
+
+        // Build FFmpeg args: -nostats [input options] -i <url> -c copy [-t duration] -y <output>
+        let mut args = vec!["-nostats".to_string()];
+        args.extend(self.input_args.iter().cloned());
+        args.extend(["-i", &self.stream_url, "-c", "copy"].map(str::to_string));
 
         if let Some(max) = self.max_duration {
             args.push("-t".to_string());
-            args.push(max.as_secs().to_string());
+            args.push(format!("{:.3}", max.as_secs_f64()));
         }
 
         args.push("-y".to_string());
@@ -129,19 +147,13 @@ impl FfmpegLiveRecorder {
                 }
             }
             result = process.wait() => {
-                match result {
-                    Ok(output) if output.code == 0 => "stream ended".to_string(),
-                    Ok(output) => {
-                        let reason = format!("ffmpeg exited with code {}: {}", output.code, output.stderr.lines().last().unwrap_or(""));
-                        tracing::warn!(video_id = self.video_id, exit_code = output.code, "FFmpeg exited with non-zero code");
-                        reason
-                    }
-                    Err(e) => {
-                        let reason = format!("ffmpeg process error: {e}");
-                        tracing::warn!(video_id = self.video_id, error = %e, "FFmpeg process error");
-                        reason
-                    }
+                let output = result?;
+                if output.code != 0 {
+                    let last_line = output.stderr.lines().last().unwrap_or("");
+                    let reason = format!("ffmpeg exited with code {}: {last_line}", output.code);
+                    return Err(Error::live_recording(&self.stream_url, reason));
                 }
+                "stream ended".to_string()
             }
         };
 
@@ -169,7 +181,7 @@ impl FfmpegLiveRecorder {
             total_duration,
         });
 
-        Ok(super::super::RecordingResult {
+        Ok(RecordingResult {
             output_path: self.output_path.clone(),
             total_bytes,
             total_duration,

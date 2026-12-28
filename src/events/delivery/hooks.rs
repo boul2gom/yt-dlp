@@ -214,6 +214,11 @@ impl HookRegistry {
         );
     }
 
+    /// Returns `true` if at least one hook wants this event.
+    pub(crate) async fn is_interested_in(&self, event: &DownloadEvent) -> bool {
+        self.hooks.read().await.iter().any(|hook| hook.filter().matches(event))
+    }
+
     /// Returns the number of registered hooks
     ///
     /// # Returns

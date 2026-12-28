@@ -15,6 +15,26 @@ where
     }
 }
 
+/// Reads an integer that some extractors send as a float, e.g. `1700000000.0`.
+pub fn json_integer<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let number: Option<f64> = Option::deserialize(deserializer)?;
+    Ok(number.map(|n| n as i64))
+}
+
+/// Logs the list items skipped because they do not have the expected shape.
+///
+/// One malformed format or thumbnail must not make the whole video unusable.
+pub(crate) struct LogSkipped;
+
+impl serde_with::InspectError for LogSkipped {
+    fn inspect_error(error: impl serde::de::Error) {
+        tracing::warn!(error = %error, "Skipping malformed item in yt-dlp output");
+    }
+}
+
 /// Serializes a value to a JSON string, returning an empty string on failure.
 ///
 /// # Arguments

@@ -163,6 +163,8 @@ pub struct Downloader {
     pub(crate) youtube_extractor: extractor::Youtube,
     /// The Generic extractor for all other sites
     pub(crate) generic_extractor: extractor::Generic,
+    /// Proxy and authentication arguments, kept when the custom arguments are replaced.
+    pub(crate) connection_args: Vec<String>,
     /// The required libraries.
     pub(crate) libraries: Libraries,
 
@@ -595,7 +597,7 @@ impl Downloader {
     pub fn set_user_agent(&mut self, user_agent: impl AsRef<str>) -> &mut Self {
         tracing::debug!(user_agent = user_agent.as_ref(), "🔧 Setting user agent");
         self.user_agent = Some(user_agent.as_ref().to_string());
-        self
+        self.sync_extractors()
     }
 
     /// Sets the arguments to pass to yt-dlp.
@@ -627,7 +629,7 @@ impl Downloader {
     pub fn append_args(&mut self, mut args: Vec<String>) -> &mut Self {
         tracing::debug!(arg_count = args.len(), "🔧 Appending custom yt-dlp arguments");
         self.args.append(&mut args);
-        self
+        self.sync_extractors()
     }
 
     /// Replaces all yt-dlp arguments with the provided ones.
@@ -638,7 +640,7 @@ impl Downloader {
     pub fn set_args(&mut self, args: Vec<String>) -> &mut Self {
         tracing::debug!(arg_count = args.len(), "🔧 Setting custom yt-dlp arguments");
         self.args = args;
-        self
+        self.sync_extractors()
     }
 
     /// Sets the timeout for command execution.
@@ -671,7 +673,7 @@ impl Downloader {
     pub fn set_timeout(&mut self, timeout: Duration) -> &mut Self {
         tracing::debug!(timeout = ?timeout, "🔧 Setting command execution timeout");
         self.timeout = timeout;
-        self
+        self.sync_extractors()
     }
 
     /// Adds an argument to pass to yt-dlp.
@@ -700,9 +702,34 @@ impl Downloader {
     /// # }
     /// ```
     pub fn add_arg(&mut self, arg: impl AsRef<str>) -> &mut Self {
-        tracing::debug!(arg = arg.as_ref(), "🔧 Adding custom yt-dlp argument");
+        // The argument may be a password: it stays out of the logs
+        tracing::debug!("🔧 Adding custom yt-dlp argument");
         self.args.push(arg.as_ref().to_string());
+        self.sync_extractors()
+    }
+
+    /// Passes the connection options, the user agent, the custom arguments and the timeout to both extractors.
+    ///
+    /// Custom arguments come last: yt-dlp keeps the last value of a repeated option.
+    pub(crate) fn sync_extractors(&mut self) -> &mut Self {
+        let mut args = self.connection_args.clone();
+        if let Some(user_agent) = &self.user_agent {
+            args.push(format!("--user-agent={user_agent}"));
+        }
+        args.extend(self.args.iter().cloned());
+
+        *self.youtube_extractor.args_mut() = args.clone();
+        *self.generic_extractor.args_mut() = args;
+        self.youtube_extractor.with_timeout(self.timeout);
+        self.generic_extractor.with_timeout(self.timeout);
         self
+    }
+
+    /// Adds an authentication argument, which outlives a later call to [`Downloader::set_args`].
+    fn add_connection_arg(&mut self, arg: String) -> &mut Self {
+        self.connection_args.push(arg.clone());
+        self.args.push(arg);
+        self.sync_extractors()
     }
 
     /// Use a Netscape cookie file for authentication.
@@ -716,10 +743,7 @@ impl Downloader {
     pub fn set_cookies(&mut self, path: impl AsRef<Path>) -> &mut Self {
         tracing::debug!(cookies_path = ?path.as_ref(), "🔧 Configuring cookie authentication");
         let s = path.as_ref().display().to_string();
-        self.youtube_extractor.with_cookies(path.as_ref());
-        self.generic_extractor.with_cookies(path.as_ref());
-        self.args.push(format!("--cookies={}", s));
-        self
+        self.add_connection_arg(format!("--cookies={}", s))
     }
 
     /// Extract cookies from a browser for authentication.
@@ -733,10 +757,7 @@ impl Downloader {
     pub fn set_cookies_from_browser(&mut self, browser: impl AsRef<str>) -> &mut Self {
         tracing::debug!(browser = browser.as_ref(), "🔧 Configuring browser cookie extraction");
         let b = browser.as_ref();
-        self.youtube_extractor.with_cookies_from_browser(b);
-        self.generic_extractor.with_cookies_from_browser(b);
-        self.args.push(format!("--cookies-from-browser={}", b));
-        self
+        self.add_connection_arg(format!("--cookies-from-browser={}", b))
     }
 
     /// Use .netrc for authentication.
@@ -748,10 +769,7 @@ impl Downloader {
     /// A mutable reference to `self` for method chaining.
     pub fn set_netrc(&mut self) -> &mut Self {
         tracing::debug!("🔧 Configuring .netrc authentication");
-        self.youtube_extractor.with_netrc();
-        self.generic_extractor.with_netrc();
-        self.args.push("--netrc".to_string());
-        self
+        self.add_connection_arg("--netrc".to_string())
     }
 
     /// Updates the yt-dlp executable.
@@ -925,6 +943,7 @@ impl Clone for Downloader {
         Self {
             youtube_extractor,
             generic_extractor,
+            connection_args: self.connection_args.clone(),
             libraries: self.libraries.clone(),
             output_dir: self.output_dir.clone(),
             args: self.args.clone(),

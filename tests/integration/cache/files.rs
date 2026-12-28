@@ -1,4 +1,7 @@
-use yt_dlp::cache::DownloadCache;
+use std::path::Path;
+use std::time::Duration;
+
+use yt_dlp::cache::{CacheConfig, DownloadCache, PersistentBackendKind};
 
 // ---------------------------------------------------------------------------
 // calculate_file_hash
@@ -55,9 +58,6 @@ async fn put_file_and_get_by_hash() {
     let src = dir.path().join("video.mp4");
     tokio::fs::write(&src, b"fake mp4 content").await.expect("write failed");
 
-    // Compute hash before put_file: the internal copy in JsonFileCache copies the file
-    // back to itself (because relative_path stores the absolute source path), which
-    // truncates and re-writes the file. Computing the hash first ensures consistency.
     let hash = DownloadCache::calculate_file_hash(&src).await.expect("hash failed");
 
     cache
@@ -288,7 +288,6 @@ async fn remove_clears_entry() {
     let src = dir.path().join("to_remove.mp4");
     tokio::fs::write(&src, b"content to remove").await.expect("write");
 
-    // Compute hash before put_file due to self-copy side effect (see put_file_and_get_by_hash)
     let hash = DownloadCache::calculate_file_hash(&src).await.expect("hash");
 
     cache
@@ -328,4 +327,116 @@ async fn clean_does_not_error() {
         .expect("put_file failed");
 
     cache.clean().await.expect("clean failed");
+}
+
+// ---------------------------------------------------------------------------
+// The user's own file is never altered
+// ---------------------------------------------------------------------------
+
+const USER_CONTENT: &[u8] = b"a download the user wants to keep";
+
+/// Builds a cache in `root/cache` for the given backend, with entries that expire after `ttl` seconds.
+async fn cache_in(root: &Path, backend: PersistentBackendKind, ttl: Option<u64>) -> DownloadCache {
+    let cache_dir = root.join("cache");
+    tokio::fs::create_dir_all(&cache_dir).await.expect("create cache dir");
+    let config = CacheConfig::builder()
+        .cache_dir(cache_dir)
+        .persistent_backend(Some(backend))
+        .build();
+
+    DownloadCache::new(&config, ttl).await.expect("cache creation failed")
+}
+
+/// Stores a user file, expires and cleans the entry, and checks the user file at every step.
+async fn assert_user_file_survives(backend: PersistentBackendKind) {
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    let cache = cache_in(dir.path(), backend, Some(1)).await;
+    let src = dir.path().join("video.mp4");
+    tokio::fs::write(&src, USER_CONTENT).await.expect("write");
+
+    let stored = cache.put_file(&src, "video.mp4", None, None).await.expect("put_file");
+    assert_ne!(stored, src, "the cache must keep its own copy");
+    assert_eq!(tokio::fs::read(&src).await.expect("read source"), USER_CONTENT);
+
+    let hash = DownloadCache::calculate_file_hash(&src).await.expect("hash");
+    let (_, cached_path) = cache.get_by_hash(&hash).await.expect("get").expect("cache hit");
+    assert_eq!(cached_path, stored);
+    assert_eq!(tokio::fs::read(&cached_path).await.expect("read copy"), USER_CONTENT);
+
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    cache.clean().await.expect("clean");
+    assert!(!stored.exists(), "the expired copy should be removed");
+    assert_eq!(tokio::fs::read(&src).await.expect("read source"), USER_CONTENT);
+}
+
+#[tokio::test]
+async fn json_cache_never_alters_the_user_file() {
+    assert_user_file_survives(PersistentBackendKind::Json).await;
+}
+
+#[cfg(feature = "cache-redb")]
+#[tokio::test]
+async fn redb_cache_never_alters_the_user_file() {
+    assert_user_file_survives(PersistentBackendKind::Redb).await;
+}
+
+/// Versions up to 2.11.2 stored the user's absolute path in `relative_path`.
+#[tokio::test]
+async fn legacy_entry_with_absolute_path_is_ignored_and_never_deleted() {
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    let cache = cache_in(dir.path(), PersistentBackendKind::Json, None).await;
+    let src = dir.path().join("video.mp4");
+    tokio::fs::write(&src, USER_CONTENT).await.expect("write");
+    cache.put_file(&src, "video.mp4", None, None).await.expect("put_file");
+    let hash = DownloadCache::calculate_file_hash(&src).await.expect("hash");
+
+    let meta_path = dir.path().join(format!("cache/files_meta/{hash}.json"));
+    let raw = tokio::fs::read_to_string(&meta_path).await.expect("read metadata");
+    let mut meta: serde_json::Value = serde_json::from_str(&raw).expect("parse metadata");
+    meta["relative_path"] = src.to_string_lossy().into();
+    tokio::fs::write(&meta_path, meta.to_string())
+        .await
+        .expect("write metadata");
+
+    let reopened = cache_in(dir.path(), PersistentBackendKind::Json, None).await;
+    assert!(reopened.get_by_hash(&hash).await.expect("get").is_none());
+    reopened.remove(&hash).await.expect("remove");
+    assert!(!meta_path.exists(), "the stale entry should be dropped");
+    assert_eq!(tokio::fs::read(&src).await.expect("read source"), USER_CONTENT);
+}
+
+/// Two videos often share a format ID: a file replaced since then must not be served.
+#[cfg(feature = "cache-memory")]
+#[tokio::test]
+async fn memory_cache_ignores_a_file_whose_content_changed() {
+    use yt_dlp::cache::backend::FileBackend;
+    use yt_dlp::cache::backend::memory::MokaFileCache;
+    use yt_dlp::cache::video::CachedFile;
+
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    let path = dir.path().join("video.mp4");
+    std::fs::write(&path, b"first").unwrap();
+    let cache = MokaFileCache::new(dir.path().to_path_buf(), None).await.unwrap();
+    let file = CachedFile {
+        id: "hash".to_string(),
+        filename: "video.mp4".to_string(),
+        relative_path: "video.mp4".to_string(),
+        video_id: Some("id".to_string()),
+        file_type: "format".to_string(),
+        format_id: Some("137".to_string()),
+        format_json: None,
+        video_quality: None,
+        audio_quality: None,
+        video_codec: None,
+        audio_codec: None,
+        language_code: None,
+        filesize: 5,
+        mime_type: "video/mp4".to_string(),
+        cached_at: yt_dlp::utils::current_timestamp(),
+    };
+    cache.put(file, &path).await.unwrap();
+    assert!(cache.get_by_video_and_format("id", "137").await.unwrap().is_some());
+
+    std::fs::write(&path, b"another video").unwrap();
+    assert!(cache.get_by_video_and_format("id", "137").await.unwrap().is_none());
 }

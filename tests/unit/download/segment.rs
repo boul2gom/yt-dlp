@@ -21,7 +21,6 @@ fn create_segment_context_initializes_all_fields() {
     assert_eq!(ctx.downloaded_bytes.load(Ordering::Relaxed), 0);
     assert!(ctx.progress_callback.is_none());
     assert_eq!(ctx.file_offset_base, 0);
-    assert!(!ctx.is_resuming);
 }
 
 #[test]
@@ -107,22 +106,4 @@ fn display_segment_context_shows_bytes() {
     assert!(display.contains("SegmentContext"));
     assert!(display.contains("512"));
     assert!(display.contains("2048"));
-}
-
-// ============================== Struct literal / field access ==============================
-
-#[test]
-fn create_segment_context_literal_with_resuming_flag_true() {
-    let (file, _dir) = make_temp_file();
-    let ctx = SegmentContext {
-        file,
-        downloaded_bytes: Arc::new(AtomicU64::new(0)),
-        progress_callback: None,
-        total_bytes: 4096,
-        file_offset_base: 1024,
-        is_resuming: true,
-    };
-    assert!(ctx.is_resuming);
-    assert_eq!(ctx.file_offset_base, 1024);
-    assert_eq!(ctx.total_bytes, 4096);
 }

@@ -11,7 +11,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use reqwest::header::{HeaderMap, HeaderValue};
+use reqwest::header::HeaderValue;
 
 use crate::client::proxy::ProxyConfig;
 use crate::download::config::speed_profile::SpeedProfile;
@@ -19,7 +19,7 @@ use crate::download::types::ProgressCallback;
 use crate::error::{Error, Result};
 use crate::model::format::HttpHeaders;
 use crate::utils::fs;
-use crate::utils::retry::RetryPolicy;
+use crate::utils::retry::{RetryPolicy, is_http_error_retryable};
 
 // Download configuration constants
 const DEFAULT_PARALLEL_SEGMENTS: usize = 4;
@@ -47,11 +47,9 @@ pub struct Fetcher {
     pub(super) extra_headers: Option<reqwest::header::HeaderMap>,
     /// Callback optional for tracking download progress
     pub(super) progress_callback: Option<ProgressCallback>,
-    /// Speed profile for optimizing download parameters
-    pub(super) speed_profile: SpeedProfile,
     /// Optional byte-range constraint: only download `[start, end]` from the URL.
     ///
-    /// When set, [`fetch_asset`] delegates to [`fetch_asset_range`] and writes the
+    /// When set, [`Self::fetch_asset`] delegates to [`fetch_asset_range`] and writes the
     /// sub-range from offset 0 in the destination file.
     pub(super) range_constraint: Option<(u64, u64)>,
 }
@@ -63,7 +61,6 @@ impl fmt::Debug for Fetcher {
             .field("parallel_segments", &self.parallel_segments)
             .field("segment_size", &self.segment_size)
             .field("retry_attempts", &self.retry_attempts)
-            .field("speed_profile", &self.speed_profile)
             .field("range_constraint", &self.range_constraint)
             .field("has_callback", &self.progress_callback.is_some())
             .finish()
@@ -74,33 +71,9 @@ impl fmt::Display for Fetcher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "Fetcher(url={}, segments={}, profile={}, range={:?})",
-            self.url, self.parallel_segments, self.speed_profile, self.range_constraint
+            "Fetcher(url={}, segments={}, range={:?})",
+            self.url, self.parallel_segments, self.range_constraint
         )
-    }
-}
-
-/// RAII guard that removes the `.parts` tracking file on drop unless `commit()` is called.
-pub(super) struct PartsGuard {
-    path: PathBuf,
-    keep: bool,
-}
-
-impl PartsGuard {
-    pub(super) fn new(path: PathBuf) -> Self {
-        Self { path, keep: false }
-    }
-
-    pub(super) fn commit(&mut self) {
-        self.keep = true;
-    }
-}
-
-impl Drop for PartsGuard {
-    fn drop(&mut self) {
-        if !self.keep {
-            let _ = std::fs::remove_file(&self.path);
-        }
     }
 }
 
@@ -164,7 +137,6 @@ impl Fetcher {
             client,
             extra_headers: None,
             progress_callback: None,
-            speed_profile: SpeedProfile::default(),
             range_constraint: None,
         }
     }
@@ -184,13 +156,8 @@ impl Fetcher {
         client: Arc<reqwest::Client>,
         headers: crate::model::format::HttpHeaders,
     ) -> Self {
-        let mut header_map = headers.to_header_map();
-        if let Ok(ua) = reqwest::header::HeaderValue::from_str(&headers.user_agent) {
-            header_map.insert(reqwest::header::USER_AGENT, ua);
-        }
-
         let mut fetcher = Self::with_client(url, client);
-        fetcher.extra_headers = Some(header_map);
+        fetcher.extra_headers = Some(headers.to_header_map());
         fetcher
     }
 
@@ -220,7 +187,7 @@ impl Fetcher {
     ///
     /// * `size` - The size of each segment in bytes.
     pub fn with_segment_size(mut self, size: usize) -> Self {
-        self.segment_size = size;
+        self.segment_size = size.max(1);
         self
     }
 
@@ -231,6 +198,7 @@ impl Fetcher {
     /// * `attempts` - The number of attempts.
     pub fn with_retry_attempts(mut self, attempts: usize) -> Self {
         self.retry_attempts = attempts;
+        self.retry_policy = RetryPolicy::builder().max_attempts(attempts as u32).build();
         self
     }
 
@@ -247,22 +215,20 @@ impl Fetcher {
         self
     }
 
-    /// Configure the speed profile for automatic optimization
-    ///
-    /// This will automatically adjust segment size and parallel segments
-    /// based on the profile settings during download.
+    /// Sets the segment size and the number of parallel segments to those of a speed profile.
     ///
     /// # Arguments
     ///
     /// * `profile` - The speed profile to use
     pub fn with_speed_profile(mut self, profile: SpeedProfile) -> Self {
-        self.speed_profile = profile;
+        self.segment_size = profile.segment_size();
+        self.parallel_segments = profile.parallel_segments();
         self
     }
 
     /// Constrains the download to `[start, end]` bytes of the URL.
     ///
-    /// When set, [`fetch_asset`] downloads only those bytes and writes them
+    /// When set, [`Self::fetch_asset`] downloads only those bytes and writes them
     /// starting from offset 0 in the destination file. HTTP requests still use
     /// absolute `Range: bytes=start-end` headers against the URL.
     ///
@@ -313,7 +279,7 @@ impl Fetcher {
             "📥 Fetching data"
         );
 
-        let mut headers = HeaderMap::new();
+        let mut headers = self.extra_headers.clone().unwrap_or_default();
 
         if let Some(auth_token) = auth_token {
             let value = HeaderValue::from_str(&format!("Bearer {}", auth_token)).map_err(|e| Error::InvalidHeader {
@@ -324,15 +290,32 @@ impl Fetcher {
             headers.insert(reqwest::header::AUTHORIZATION, value);
         }
 
-        let response = self
-            .client
-            .get(&self.url)
-            .headers(headers)
-            .send()
-            .await?
-            .error_for_status()?;
+        self.send_with_retry(|| self.client.get(&self.url).headers(headers.clone()))
+            .await
+    }
 
-        Ok(response)
+    /// Sends a request, retrying transient failures (network errors, HTTP 408, 429 and 5xx).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnexpectedStatus`] if the server keeps answering with an error status.
+    pub(super) async fn send_with_retry(
+        &self,
+        build_request: impl Fn() -> reqwest::RequestBuilder,
+    ) -> Result<reqwest::Response> {
+        self.retry_policy
+            .execute_with_condition(
+                || async { build_request().send().await?.error_for_status() },
+                is_http_error_retryable,
+            )
+            .await
+            .map_err(|e| match e.status() {
+                Some(status) => Error::UnexpectedStatus {
+                    status: status.as_u16(),
+                    url: self.url.clone(),
+                },
+                None => e.into(),
+            })
     }
 
     /// Downloads the asset at the given URL and writes it to the given destination.
@@ -364,44 +347,10 @@ impl Fetcher {
         // Ensure the destination directory exists
         fs::create_parent_dir(&destination).await?;
 
-        // If the parent directory doesn't exist, create it
-        if let Some(parent) = destination.parent()
-            && !parent.exists()
-        {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-
-        // Check if the file exists and if we can resume the download
-        let file_exists = destination.as_path().exists();
-        let file_size = if file_exists {
-            match tokio::fs::metadata(&destination).await {
-                Ok(metadata) => Some(metadata.len()),
-                Err(_) => None,
-            }
-        } else {
-            None
-        };
-
         // Probe server capabilities for range downloads
-        let (supports_ranges, content_length) = self.probe_range_support().await?;
-        if !supports_ranges {
-            return self.fetch_asset_simple(destination).await;
-        }
-        let Some(content_length) = content_length else {
+        let Some(content_length) = self.probe_range_support().await? else {
             return self.fetch_asset_simple(destination).await;
         };
-
-        // If the file exists and has the same size, it is already downloaded
-        if file_size.is_some_and(|size| size == content_length) {
-            tracing::debug!(
-                destination = ?destination,
-                size = content_length,
-                "✅ File already exists with correct size, skipping download"
-            );
-            return Ok(());
-        }
-
-        let file = Arc::new(self.open_download_file(&destination, file_size, content_length).await?);
 
         let segment_size = self.segment_size as u64;
         let ranges: Vec<(u64, u64)> = (0..content_length.div_ceil(segment_size))
@@ -412,7 +361,7 @@ impl Fetcher {
             })
             .collect();
 
-        self.run_parallel_segments(file, file_exists, ranges, 0, content_length, &destination)
+        self.run_parallel_segments(ranges, 0, content_length, &destination)
             .await
     }
 
@@ -422,7 +371,7 @@ impl Fetcher {
     /// Skips the `probe_range_support` call — range support is assumed to be confirmed by
     /// the caller (e.g. `media_seek` already validated it during container parsing).
     /// The file is pre-allocated to `byte_end - byte_start + 1` bytes and segments are
-    /// downloaded in parallel using the same machinery as [`fetch_asset`].
+    /// downloaded in parallel using the same machinery as [`Self::fetch_asset`].
     ///
     /// # Arguments
     ///
@@ -441,6 +390,11 @@ impl Fetcher {
         byte_end: u64,
     ) -> Result<()> {
         let destination: PathBuf = destination.into();
+        if byte_end < byte_start {
+            return Err(Error::invalid_partial_range(format!(
+                "{byte_start}-{byte_end} is empty"
+            )));
+        }
         let range_len = byte_end - byte_start + 1;
 
         tracing::debug!(
@@ -455,31 +409,6 @@ impl Fetcher {
         );
 
         fs::create_parent_dir(&destination).await?;
-        if let Some(parent) = destination.parent()
-            && !parent.exists()
-        {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-
-        // Check for an existing partial download of this range
-        let file_exists = destination.as_path().exists();
-        let file_size = if file_exists {
-            tokio::fs::metadata(&destination).await.ok().map(|m| m.len())
-        } else {
-            None
-        };
-
-        // If the file already has the exact expected size, the range was already downloaded
-        if file_size.is_some_and(|size| size == range_len) {
-            tracing::debug!(
-                destination = ?destination,
-                size = range_len,
-                "✅ Range already downloaded with correct size, skipping"
-            );
-            return Ok(());
-        }
-
-        let file = Arc::new(self.open_download_file(&destination, file_size, range_len).await?);
 
         // Segments use URL-absolute offsets; file writes are remapped via file_offset_base
         let segment_size = self.segment_size as u64;
@@ -491,7 +420,7 @@ impl Fetcher {
             })
             .collect();
 
-        self.run_parallel_segments(file, file_exists, ranges, byte_start, range_len, &destination)
+        self.run_parallel_segments(ranges, byte_start, range_len, &destination)
             .await?;
 
         tracing::debug!(

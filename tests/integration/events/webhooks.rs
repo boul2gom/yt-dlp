@@ -118,13 +118,12 @@ async fn clear_removes_all_webhooks() {
 // Display / Debug
 // ---------------------------------------------------------------------------
 
-#[tokio::test]
-async fn display_and_debug() {
-    let delivery = WebhookDelivery::new();
-    let display = format!("{delivery}");
-    let debug = format!("{delivery:?}");
-    assert!(!display.is_empty());
-    assert!(!debug.is_empty());
+#[test]
+fn display_hides_the_secret_part_of_the_url() {
+    let config = WebhookConfig::new("https://hooks.example.com/services/SECRET?token=SECRET");
+    let display = config.to_string();
+    assert!(display.contains("https://hooks.example.com"));
+    assert!(!display.contains("SECRET"), "{display}");
 }
 
 // ---------------------------------------------------------------------------
@@ -143,7 +142,7 @@ fn webhook_config_display_contains_url() {
     let config = WebhookConfig::new("https://example.com/hook");
     let display = format!("{}", config);
     assert!(display.contains("WebhookConfig"));
-    assert!(display.contains("https://example.com/hook"));
+    assert!(display.contains("https://example.com"));
     assert!(display.contains("10s")); // default timeout
 }
 
@@ -153,9 +152,6 @@ fn webhook_config_display_contains_url() {
 
 #[test]
 fn webhook_from_env_without_url_returns_none() {
-    // Ensure the env var is not set in this test
-    // SAFETY: test-only, single-threaded context
-    unsafe { std::env::remove_var("YTDLP_WEBHOOK_URL") };
     let config = WebhookConfig::from_env();
     assert!(config.is_none());
 }
@@ -251,4 +247,63 @@ async fn webhook_no_retry_on_4xx_response() {
     delivery.process_event(&event).await;
 
     tokio::time::sleep(Duration::from_millis(500)).await;
+}
+
+// ---------------------------------------------------------------------------
+// Independent queues
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn dead_endpoint_does_not_delay_the_others() {
+    let server = MockServer::start().await;
+    Mock::given(path("/dead"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(60)))
+        .mount(&server)
+        .await;
+    Mock::given(path("/healthy"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let delivery = WebhookDelivery::new();
+    for name in ["dead", "healthy"] {
+        delivery
+            .register(WebhookConfig::new(format!("{}/{name}", server.uri())))
+            .await;
+    }
+
+    for downloaded_bytes in 0..2000 {
+        let progress = DownloadEvent::DownloadProgress {
+            download_id: 1,
+            downloaded_bytes,
+            total_bytes: 2000,
+            speed_bytes_per_sec: 1.0,
+            eta_seconds: None,
+        };
+        delivery.process_event(&progress).await;
+    }
+    let canceled = DownloadEvent::DownloadCanceled {
+        download_id: 1,
+        reason: "last event".to_string(),
+    };
+    delivery.process_event(&canceled).await;
+
+    let received = async {
+        loop {
+            let requests = server.received_requests().await.expect("request recording is on");
+            let mut bodies = requests.iter().filter(|r| r.url.path() == "/healthy").map(|r| {
+                let body: serde_json::Value = r.body_json().expect("invalid payload");
+                body["event_type"].clone()
+            });
+            if bodies
+                .next_back()
+                .is_some_and(|event_type| event_type == "download_canceled")
+            {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), received)
+        .await
+        .expect("the healthy endpoint must receive the last event");
 }

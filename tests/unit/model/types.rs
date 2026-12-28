@@ -200,6 +200,17 @@ fn playlist_serde_round_trip() {
     assert_eq!(original.video_count, deserialized.video_count);
 }
 
+#[test]
+fn playlist_of_bare_urls_keeps_every_entry() {
+    let json = r#"{"id": "1", "title": null, "entries": [{"url": "https://a.example/1"}, {"id": null, "title": null, "url": "https://a.example/2"}]}"#;
+
+    let playlist: Playlist = serde_json::from_str(json).expect("the playlist should be readable");
+
+    let urls: Vec<_> = playlist.entries.iter().map(|entry| entry.url.as_str()).collect();
+    assert_eq!(urls, ["https://a.example/1", "https://a.example/2"]);
+    assert_eq!(playlist.title, "");
+}
+
 // ============================== PlaylistEntry fields ==============================
 
 #[test]

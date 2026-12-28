@@ -30,6 +30,8 @@ const PCR_AF_MIN_LEN: usize = 7;
 const PCR_BASE_MULTIPLIER: u64 = 300;
 /// MPEG-TS system clock frequency in Hz (27 MHz).
 const SYSTEM_CLOCK_HZ: f64 = 27_000_000.0;
+/// Time after which the 33-bit PCR base, counted at 90 kHz, wraps around.
+const PCR_PERIOD_SECS: f64 = (1u64 << 33) as f64 / 90_000.0;
 /// Deduplication granularity: two PCR values within ~100 ms are considered equal.
 const PCR_DEDUP_SCALE: f64 = 10.0;
 
@@ -156,6 +158,13 @@ async fn collect_pcr_points<F: RangeFetcher>(
         }
     }
 
+    // The clock starts anywhere, and goes back to zero every 26.5 hours
+    if let Some(origin) = points.first().map(|point| point.secs) {
+        for point in &mut points {
+            point.secs = (point.secs - origin).rem_euclid(PCR_PERIOD_SECS);
+        }
+    }
+
     // Deduplicate by PCR time (~100 ms granularity), then sort by byte offset.
     points.sort_unstable_by(|a, b| a.secs.partial_cmp(&b.secs).unwrap_or(std::cmp::Ordering::Equal));
     points.dedup_by_key(|p| (p.secs * PCR_DEDUP_SCALE) as u64);
@@ -191,7 +200,7 @@ fn find_any_pcr_pid(data: &[u8]) -> Option<u16> {
         if af_len < PCR_AF_MIN_LEN {
             continue;
         }
-        let af = &pkt[5..5 + af_len];
+        let af = &pkt[5..(5 + af_len).min(pkt.len())];
         if af[0] & PCR_FLAG == 0 {
             continue;
         }
@@ -219,7 +228,7 @@ fn read_pat(data: &[u8]) -> Option<u16> {
             continue;
         }
         let payload_start = pat_payload_start(pkt)?;
-        let payload = &pkt[payload_start..];
+        let payload = pkt.get(payload_start..).unwrap_or_default();
         if let Some(pmt_pid) = extract_pmt_pid_from_pat_payload(payload) {
             return Some(pmt_pid);
         }
@@ -293,7 +302,7 @@ fn read_pmt_pcr_pid(data: &[u8], pmt_pid: u16) -> Option<u16> {
             continue;
         }
         let payload_start = pat_payload_start(pkt)?;
-        let payload = &pkt[payload_start..];
+        let payload = pkt.get(payload_start..).unwrap_or_default();
         // PMT header: pointer(1) + table_id(1) + section_length(2) + program_number(2) +
         //             version/current(1) + section_number(1) + last_section(1) + PCR_PID(2) + ...
         if payload.len() < 13 {
@@ -333,7 +342,7 @@ fn extract_pcr_from_packet(pkt: &[u8], pcr_pid: u16) -> Option<f64> {
     if af_len < PCR_AF_MIN_LEN {
         return None;
     }
-    let af = &pkt[5..5 + af_len];
+    let af = &pkt[5..(5 + af_len).min(pkt.len())];
     if af[0] & PCR_FLAG == 0 {
         return None;
     }

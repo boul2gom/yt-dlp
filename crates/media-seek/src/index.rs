@@ -29,8 +29,13 @@ pub(crate) enum Inner {
     Segments(Vec<SegmentEntry>),
     /// Linear PCM or CBR — byte offset derived from presentation time and a fixed rate.
     ///
-    /// `byte_offset = floor(secs * byte_rate / block_align) * block_align`
-    Linear { byte_rate: f64, block_align: u64 },
+    /// `byte_offset = data_start + floor(secs * byte_rate / block_align) * block_align`
+    Linear {
+        /// Position of the first audio byte, to which the formula is relative.
+        data_start: u64,
+        byte_rate: f64,
+        block_align: u64,
+    },
 }
 
 /// The parsed seek index for a media stream.
@@ -89,17 +94,21 @@ impl ContainerIndex {
     /// or `None` if the index is empty.
     pub fn find_byte_range(&self, start_secs: f64, end_secs: f64) -> Option<ByteRange> {
         match &self.inner {
-            Inner::Linear { byte_rate, block_align } => {
+            Inner::Linear {
+                data_start,
+                byte_rate,
+                block_align,
+            } => {
                 let align = (*block_align).max(1);
                 let start_byte = f64_floor_to_u64(start_secs * byte_rate / align as f64).saturating_mul(align);
                 let end_byte = f64_ceil_to_u64(end_secs * byte_rate / align as f64).saturating_mul(align);
 
                 // Guard: when start == end (point seek), ensure at least one aligned block
-                let end_byte = end_byte.max(start_byte + align);
+                let end_byte = end_byte.max(start_byte.saturating_add(align));
 
                 Some(ByteRange {
-                    start: start_byte,
-                    end: end_byte.saturating_sub(1),
+                    start: data_start.saturating_add(start_byte),
+                    end: data_start.saturating_add(end_byte).saturating_sub(1),
                 })
             }
             Inner::Segments(segments) => {
@@ -117,7 +126,7 @@ impl ContainerIndex {
 
                 Some(ByteRange {
                     start: first.byte_offset,
-                    end: last.byte_offset + last.byte_size.saturating_sub(1),
+                    end: last.byte_offset.saturating_add(last.byte_size.saturating_sub(1)),
                 })
             }
         }

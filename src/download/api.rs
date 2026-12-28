@@ -78,7 +78,11 @@ impl Downloader {
         let url = format.url()?;
 
         // Add to download queue
-        let download_id = self.download_manager.enqueue(url, output_path, priority).await;
+        let headers = Some(format.download_info.http_headers.clone());
+        let download_id = self
+            .download_manager
+            .enqueue_with_all_options::<fn(u64, u64)>(url, output_path, priority, None, headers, format.available_at)
+            .await;
 
         tracing::debug!(
             video_id = video.id,
@@ -168,7 +172,14 @@ impl Downloader {
         // Add to download queue with progress callback
         let download_id = self
             .download_manager
-            .enqueue_with_progress(url, output_path, Some(DownloadPriority::Normal), progress_callback)
+            .enqueue_with_all_options(
+                url,
+                output_path,
+                Some(DownloadPriority::Normal),
+                Some(progress_callback),
+                Some(format.download_info.http_headers.clone()),
+                format.available_at,
+            )
             .await;
 
         tracing::debug!(

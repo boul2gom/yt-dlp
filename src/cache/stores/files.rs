@@ -45,6 +45,19 @@ fn guess_mime(path: &Path) -> &'static str {
     }
 }
 
+/// Builds the path stored in `relative_path`: the cache's own copy, named after the content hash.
+#[cfg(persistent_cache)]
+fn storage_path(directory: &str, hash: &str, source_path: &Path) -> Result<String> {
+    let extension = source_path.extension().and_then(|e| e.to_str()).unwrap_or("bin");
+    Ok(format!("{directory}/{hash}.{extension}"))
+}
+
+/// Builds the path stored in `relative_path`: the user's own file, since nothing is copied.
+#[cfg(not(persistent_cache))]
+fn storage_path(_directory: &str, _hash: &str, source_path: &Path) -> Result<String> {
+    Ok(std::path::absolute(source_path)?.to_string_lossy().into_owned())
+}
+
 /// Download file cache manager with tiered L1 (Moka) + L2 (persistent) lookup.
 ///
 /// On `get_*`: L1 → miss → L2 → backfill L1.
@@ -346,7 +359,7 @@ impl DownloadCache {
         video_id: Option<String>,
         format: Option<&Format>,
     ) -> Result<PathBuf> {
-        let file_info = Self::collect_file_info(source_path, filename.into(), video_id, format)?;
+        let file_info = Self::collect_file_info(source_path, filename.into(), video_id, format).await?;
         self.put_cached_file(file_info, source_path).await
     }
 
@@ -371,7 +384,7 @@ impl DownloadCache {
         format: Option<&Format>,
         preferences: &FormatPreferences,
     ) -> Result<PathBuf> {
-        let mut file_info = Self::collect_file_info(source_path, filename.into(), video_id, format)?;
+        let mut file_info = Self::collect_file_info(source_path, filename.into(), video_id, format).await?;
 
         file_info.video_quality = utils::serde::serialize_json_opt(preferences.video_quality);
         file_info.audio_quality = utils::serde::serialize_json_opt(preferences.audio_quality);
@@ -405,10 +418,11 @@ impl DownloadCache {
             .map(|m| m.len() as i64)
             .unwrap_or(0);
 
+        let relative_path = storage_path("thumbnails", &hash, source_path)?;
         let thumbnail = CachedThumbnail {
             id: hash,
             filename,
-            relative_path: source_path.to_string_lossy().to_string(),
+            relative_path,
             video_id,
             filesize: size,
             mime_type: guess_mime(source_path).to_string(),
@@ -446,10 +460,11 @@ impl DownloadCache {
             .map(|m| m.len() as i64)
             .unwrap_or(0);
 
+        let relative_path = storage_path("files", &hash, source_path)?;
         let cached_file = CachedFile {
             id: hash,
             filename,
-            relative_path: source_path.to_string_lossy().to_string(),
+            relative_path,
             video_id: Some(video_id),
             file_type: CachedType::Subtitle.to_string(),
             format_id: None,
@@ -521,7 +536,7 @@ impl DownloadCache {
     pub async fn calculate_file_hash(path: &Path) -> Result<String> {
         let mut file = tokio::fs::File::open(path).await?;
         let mut hasher = Sha256::new();
-        let mut buffer = [0u8; 8192];
+        let mut buffer = vec![0u8; 1 << 20];
 
         loop {
             let bytes_read = file.read(&mut buffer).await?;
@@ -539,12 +554,14 @@ impl DownloadCache {
     }
 
     /// Collect file metadata into a `CachedFile` struct.
-    fn collect_file_info(
+    async fn collect_file_info(
         source_path: &Path,
         filename: String,
         video_id: Option<String>,
         format: Option<&Format>,
     ) -> Result<CachedFile> {
+        let id = Self::calculate_file_hash(source_path).await?;
+        let relative_path = storage_path("files", &id, source_path)?;
         let size = std::fs::metadata(source_path).map(|m| m.len() as i64).unwrap_or(0);
 
         let mime = guess_mime(source_path).to_string();
@@ -553,9 +570,9 @@ impl DownloadCache {
         let format_json = format.and_then(|f| serde_json::to_string(f).ok());
 
         Ok(CachedFile {
-            id: String::new(), // Will be set after hashing
+            id,
             filename,
-            relative_path: source_path.to_string_lossy().to_string(),
+            relative_path,
             video_id,
             file_type: CachedType::Format.to_string(),
             format_id,
@@ -572,12 +589,7 @@ impl DownloadCache {
     }
 
     /// Internal helper: put a CachedFile to both layers.
-    async fn put_cached_file(&self, mut file: CachedFile, source_path: &Path) -> Result<PathBuf> {
-        // Calculate hash if not already set
-        if file.id.is_empty() {
-            file.id = Self::calculate_file_hash(source_path).await?;
-        }
-
+    async fn put_cached_file(&self, file: CachedFile, source_path: &Path) -> Result<PathBuf> {
         tracing::debug!(file_id = file.id, filename = file.filename, "⚙️ Storing file in cache");
 
         // L1: Moka (metadata only)

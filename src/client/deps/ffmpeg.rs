@@ -35,7 +35,7 @@ struct Extraction {
 /// let path = PathBuf::from("ffmpeg-release.zip");
 /// let fetcher = FfmpegFetcher::default();
 ///
-/// let release = fetcher.fetch_binary().await?;
+/// let release = fetcher.fetch_binary(None).await?;
 /// release.download(path.clone()).await?;
 ///
 /// fetcher.extract_binary(path).await?;
@@ -66,6 +66,10 @@ impl FfmpegFetcher {
 
     /// Fetch the ffmpeg binary for the current platform and architecture.
     ///
+    /// # Arguments
+    ///
+    /// * `auth_token` - Optional GitHub token to avoid rate limits.
+    ///
     /// # Returns
     ///
     /// A `WantedRelease` containing the URL and other info for the compatible binary.
@@ -75,7 +79,7 @@ impl FfmpegFetcher {
     /// Returns error if:
     /// - The platform/architecture is not supported.
     /// - The release cannot be found on GitHub.
-    pub async fn fetch_binary(&self) -> Result<WantedRelease> {
+    pub async fn fetch_binary(&self, auth_token: Option<String>) -> Result<WantedRelease> {
         tracing::debug!(
             platform = ?Platform::detect(),
             architecture = ?Architecture::detect(),
@@ -85,7 +89,7 @@ impl FfmpegFetcher {
         let platform = Platform::detect();
         let architecture = Architecture::detect();
 
-        self.fetch_binary_for_platform(platform, architecture).await
+        self.fetch_binary_for_platform(platform, architecture, auth_token).await
     }
 
     /// Fetch the ffmpeg binary for the given platform and architecture.
@@ -94,10 +98,12 @@ impl FfmpegFetcher {
     ///
     /// * `platform` - The platform to fetch the binary for.
     /// * `architecture` - The architecture to fetch the binary for.
+    /// * `auth_token` - Optional GitHub token to avoid rate limits.
     pub async fn fetch_binary_for_platform(
         &self,
         platform: Platform,
         architecture: Architecture,
+        auth_token: Option<String>,
     ) -> Result<WantedRelease> {
         tracing::debug!(
             platform = ?platform,
@@ -109,14 +115,19 @@ impl FfmpegFetcher {
         match platform {
             Platform::Windows | Platform::Linux | Platform::Mac => {
                 self.fetcher
-                    .fetch_release_for_platform(platform, architecture, None, |release, platform, architecture| {
-                        let os_str = platform.as_str();
-                        let arch_str = architecture.as_str();
+                    .fetch_release_for_platform(
+                        platform,
+                        architecture,
+                        auth_token,
+                        |release, platform, architecture| {
+                            let os_str = platform.as_str();
+                            let arch_str = architecture.as_str();
 
-                        let target_name = format!("ffmpeg-{}-{}.zip", os_str, arch_str);
+                            let target_name = format!("ffmpeg-{}-{}.zip", os_str, arch_str);
 
-                        release.assets.iter().find(|asset| asset.name == target_name)
-                    })
+                            release.assets.iter().find(|asset| asset.name == target_name)
+                        },
+                    )
                     .await
             }
             _ => Err(Error::NoBinaryRelease {

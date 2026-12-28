@@ -6,9 +6,10 @@
 use std::path::Path;
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Captures, Regex};
 use tokio::fs;
 
+use super::subtitle_validator::VTT_TIMESTAMP_RE;
 use crate::error::{Error, Result};
 use crate::model::caption::Extension;
 
@@ -44,7 +45,7 @@ pub async fn convert_subtitle(
     );
 
     // Read input file
-    let content = fs::read_to_string(input_path).await?;
+    let content = super::read_subtitle(input_path).await?;
 
     // Detect source format
     let source_format = super::detect_subtitle_format(&content)?;
@@ -53,7 +54,7 @@ pub async fn convert_subtitle(
 
     // Convert based on source and target formats
     let converted_content = match (source_format, target_format) {
-        (Extension::Vtt, Extension::Srt) => vtt_to_srt(&content)?,
+        (Extension::Vtt, Extension::Srt) => vtt_to_srt(&content),
         (Extension::Srt, Extension::Vtt) => srt_to_vtt(&content)?,
         (source, target) if source == target => {
             tracing::debug!("💬 Source and target formats are the same, copying file");
@@ -77,107 +78,31 @@ pub async fn convert_subtitle(
 
 /// Convert VTT (WebVTT) format to SRT (SubRip) format.
 ///
-/// # Arguments
-///
-/// * `vtt_content` - The VTT subtitle content
-///
-/// # Errors
-///
-/// Returns an error if the conversion fails
-fn vtt_to_srt(vtt_content: &str) -> Result<String> {
-    let mut srt_output = String::new();
-    let mut subtitle_index = 1;
-    let mut lines = vtt_content.lines();
+/// Position settings have no equivalent in SRT and are dropped, like comments and styles.
+fn vtt_to_srt(vtt_content: &str) -> String {
+    let lines: Vec<&str> = vtt_content.lines().map(str::trim).collect();
+    let mut srt = String::new();
+    let mut index = 1;
 
-    // Skip the WEBVTT header and any metadata
-    for line in lines.by_ref() {
-        if line.trim().is_empty() {
-            break;
+    for block in lines.split(|line| line.is_empty()) {
+        // The time range comes first, or after the cue identifier. Other blocks are not cues
+        let Some(position) = block.iter().take(2).position(|line| line.contains("-->")) else {
+            continue;
+        };
+        let Some(time_range) = vtt_to_srt_time_range(block[position]) else {
+            continue;
+        };
+        let text: Vec<String> = block[position + 1..]
+            .iter()
+            .map(|line| to_plain_text(line))
+            .filter(|line| !line.trim().is_empty())
+            .collect();
+        if !text.is_empty() {
+            srt.push_str(&format!("{index}\n{time_range}\n{}\n\n", text.join("\n")));
+            index += 1;
         }
     }
-
-    let mut current_subtitle: Vec<String> = Vec::new();
-    let mut in_subtitle = false;
-    let mut in_note_block = false;
-
-    for line in lines {
-        process_vtt_line(
-            line.trim(),
-            &mut in_note_block,
-            &mut in_subtitle,
-            &mut current_subtitle,
-            &mut srt_output,
-            &mut subtitle_index,
-        );
-    }
-
-    // Handle last subtitle if present
-    flush_subtitle(
-        &mut srt_output,
-        &mut subtitle_index,
-        &mut current_subtitle,
-        &mut in_subtitle,
-    );
-
-    Ok(srt_output)
-}
-
-/// Processes a single trimmed VTT line, updating all mutable state and output.
-///
-/// # Arguments
-///
-/// * `trimmed` - The trimmed line content.
-/// * `in_note_block` - Tracks whether we are inside a NOTE/STYLE block.
-/// * `in_subtitle` - Tracks whether we are inside a subtitle cue.
-/// * `current_subtitle` - Accumulates lines for the current cue.
-/// * `srt_output` - The SRT output buffer being built.
-/// * `subtitle_index` - Counter for SRT sequence numbers.
-fn process_vtt_line(
-    trimmed: &str,
-    in_note_block: &mut bool,
-    in_subtitle: &mut bool,
-    current_subtitle: &mut Vec<String>,
-    srt_output: &mut String,
-    subtitle_index: &mut usize,
-) {
-    if trimmed.starts_with("NOTE") || trimmed.starts_with("STYLE") {
-        *in_note_block = true;
-        return;
-    }
-    if *in_note_block {
-        if trimmed.is_empty() {
-            *in_note_block = false;
-        }
-        return;
-    }
-    if trimmed.contains(" --> ") {
-        let converted_timestamp = convert_vtt_timestamp_line(trimmed);
-        current_subtitle.push(converted_timestamp);
-        *in_subtitle = true;
-    } else if trimmed.is_empty() {
-        flush_subtitle(srt_output, subtitle_index, current_subtitle, in_subtitle);
-    } else if *in_subtitle {
-        let cleaned_text = remove_vtt_tags(trimmed);
-        if !cleaned_text.is_empty() {
-            current_subtitle.push(cleaned_text);
-        }
-    }
-}
-
-fn flush_subtitle(output: &mut String, index: &mut usize, subtitle: &mut Vec<String>, in_subtitle: &mut bool) {
-    if !*in_subtitle || subtitle.is_empty() {
-        return;
-    }
-
-    output.push_str(&format!("{}\n", index));
-    for sub_line in subtitle.iter() {
-        output.push_str(&format!("{}\n", sub_line));
-    }
-    output.push('\n');
-
-    *index += 1;
-    subtitle.clear();
-    *in_subtitle = false;
+    srt
 }
 
 /// Processes an SRT timestamp line and the subtitle text lines that follow it.
@@ -241,30 +166,29 @@ fn srt_to_vtt(srt_content: &str) -> Result<String> {
     Ok(vtt_output)
 }
 
-/// Remove VTT-specific tags from subtitle text.
-///
-/// # Arguments
-///
-/// * `text` - The subtitle text potentially containing VTT tags
-fn remove_vtt_tags(text: &str) -> String {
-    static RE_VOICE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<v\s+[^>]+>").unwrap());
-    static RE_CLASS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<c\.[^>]+>").unwrap());
-    static RE_CLOSING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</[cv]>").unwrap());
-    static RE_TIMESTAMP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<\d{2}:\d{2}:\d{2}\.\d{3}>").unwrap());
+/// Removes the tags that SRT does not know, and decodes the escaped characters.
+fn to_plain_text(text: &str) -> String {
+    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<(/?)([^>\s.]*)[^>]*>").expect("valid tag regex"));
 
-    let text = RE_VOICE.replace_all(text, "");
-    let text = RE_CLASS.replace_all(&text, "");
-    let text = RE_CLOSING.replace_all(&text, "");
-    let text = RE_TIMESTAMP.replace_all(&text, "");
-
-    text.to_string()
+    TAG.replace_all(text, |tag: &Captures| match &tag[2] {
+        name @ ("b" | "i" | "u") => format!("<{}{name}>", &tag[1]),
+        _ => String::new(),
+    })
+    .replace("&nbsp;", " ")
+    .replace("&lrm;", "")
+    .replace("&rlm;", "")
+    .replace("&lt;", "<")
+    .replace("&gt;", ">")
+    .replace("&amp;", "&")
 }
 
-/// Converts a VTT timestamp line to SRT format.
-///
-/// Only replaces dots with commas in the timestamp portions (HH:MM:SS.mmm),
-/// preserving any VTT position/alignment metadata that follows.
-fn convert_vtt_timestamp_line(line: &str) -> String {
-    static RE_TS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d{2}:\d{2}:\d{2})\.(\d{3})").unwrap());
-    RE_TS.replace_all(line, "$1,$2").to_string()
+/// Converts the time range of a VTT cue, whose hours are optional.
+fn vtt_to_srt_time_range(line: &str) -> Option<String> {
+    let caps = VTT_TIMESTAMP_RE.captures(line)?;
+    let time = |offset: usize| {
+        let hours = caps.get(offset).map_or("00", |hours| hours.as_str());
+        let (minutes, seconds, millis) = (&caps[offset + 1], &caps[offset + 2], &caps[offset + 3]);
+        format!("{hours}:{minutes}:{seconds},{millis}")
+    };
+    Some(format!("{} --> {}", time(1), time(5)))
 }

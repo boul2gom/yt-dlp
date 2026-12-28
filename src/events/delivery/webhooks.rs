@@ -53,10 +53,7 @@ impl WebhookConfig {
     pub fn new(url: impl Into<String>) -> Self {
         let url_string = url.into();
 
-        tracing::debug!(
-            url = %url_string,
-            "⚙️ Creating new WebhookConfig"
-        );
+        tracing::debug!(url = redacted(&url_string), "⚙️ Creating new WebhookConfig");
 
         Self {
             url: url_string,
@@ -84,10 +81,7 @@ impl WebhookConfig {
 
         let url = std::env::var("YTDLP_WEBHOOK_URL").ok()?;
 
-        tracing::debug!(
-            url = %url,
-            "⚙️ Found YTDLP_WEBHOOK_URL in environment"
-        );
+        tracing::debug!(url = redacted(&url), "⚙️ Found YTDLP_WEBHOOK_URL in environment");
 
         let mut config = Self::new(url);
 
@@ -107,7 +101,7 @@ impl WebhookConfig {
         }
 
         tracing::debug!(
-            url = %config.url,
+            url = redacted(&config.url),
             method = ?config.method,
             timeout_secs = config.timeout.as_secs(),
             "✅ WebhookConfig created from environment"
@@ -239,7 +233,6 @@ impl WebhookConfig {
     }
 }
 
-/// Webhook payload that will be sent
 impl std::fmt::Display for WebhookMethod {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -255,13 +248,29 @@ impl std::fmt::Display for WebhookConfig {
         write!(
             f,
             "WebhookConfig(url={}, method={}, timeout={}s)",
-            self.url,
+            redacted(&self.url),
             self.method,
             self.timeout.as_secs()
         )
     }
 }
 
+/// Returns the scheme and host of a webhook URL: the rest often contains a secret token.
+fn redacted(url: &str) -> String {
+    url::Url::parse(url).map_or_else(
+        |_| "<invalid URL>".to_string(),
+        |url| url.origin().ascii_serialization(),
+    )
+}
+
+/// Number of events that can wait for a webhook.
+const QUEUE_CAPACITY: usize = 1024;
+
+/// Number of waiting events above which progress events are skipped, so that a slow endpoint
+/// still receives the other events in time.
+const MAX_QUEUED_WITH_PROGRESS: usize = 16;
+
+/// Webhook payload that will be sent
 #[derive(Debug, Clone, Serialize)]
 struct WebhookPayload {
     /// Event type
@@ -276,13 +285,20 @@ struct WebhookPayload {
 }
 
 /// Webhook delivery system
+///
+/// Each webhook has its own queue, delivered in order: an endpoint that is down does not delay
+/// the others.
+#[derive(Clone)]
 pub struct WebhookDelivery {
     /// HTTP client for sending webhooks
     client: Arc<Client>,
     /// Registered webhooks
-    webhooks: Arc<RwLock<Vec<WebhookConfig>>>,
-    /// Channel for queuing webhook deliveries
-    tx: mpsc::Sender<(WebhookConfig, DownloadEvent)>,
+    webhooks: Arc<RwLock<Vec<RegisteredWebhook>>>,
+}
+
+struct RegisteredWebhook {
+    config: WebhookConfig,
+    queue: mpsc::Sender<WebhookPayload>,
 }
 
 impl WebhookDelivery {
@@ -290,48 +306,17 @@ impl WebhookDelivery {
     ///
     /// # Returns
     ///
-    /// A new WebhookDelivery instance with a background worker
+    /// A new WebhookDelivery instance without any webhook
     pub fn new() -> Self {
         tracing::debug!("⚙️ Creating new WebhookDelivery system");
 
-        let client = crate::utils::http::build_http_client(crate::utils::http::HttpClientConfig {
-            timeout: Some(Duration::from_secs(30)),
-            ..Default::default()
-        })
-        .unwrap_or_else(|_| Arc::new(Client::new()));
+        let client = crate::utils::http::build_http_client(crate::utils::http::HttpClientConfig::default())
+            .unwrap_or_else(|_| Arc::new(Client::new()));
 
-        let (tx, mut rx) = mpsc::channel::<(WebhookConfig, DownloadEvent)>(1024);
-
-        let webhooks = Arc::new(RwLock::new(Vec::new()));
-
-        let client_clone = client.clone();
-
-        tracing::debug!("⚙️ Spawning webhook delivery worker task");
-
-        // Spawn worker task to process webhook deliveries with concurrency limit
-        const MAX_CONCURRENT_DELIVERIES: usize = 16;
-        let delivery_semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_DELIVERIES));
-
-        tokio::spawn(async move {
-            tracing::debug!("⚙️ Webhook delivery worker started");
-
-            while let Some((config, event)) = rx.recv().await {
-                let client = client_clone.clone();
-                let permit = delivery_semaphore.clone().acquire_owned().await;
-                let Ok(permit) = permit else {
-                    tracing::warn!("Webhook semaphore closed, stopping delivery worker");
-                    break;
-                };
-                tokio::spawn(async move {
-                    let _permit = permit;
-                    Self::deliver_webhook(client, config, event).await;
-                });
-            }
-
-            tracing::debug!("⚙️ Webhook delivery worker stopped");
-        });
-
-        Self { client, webhooks, tx }
+        Self {
+            client,
+            webhooks: Arc::new(RwLock::new(Vec::new())),
+        }
     }
 
     /// Registers a new webhook
@@ -341,47 +326,59 @@ impl WebhookDelivery {
     /// * `config` - The webhook configuration
     pub async fn register(&self, config: WebhookConfig) {
         tracing::debug!(
-            url = %config.url,
+            url = redacted(&config.url),
             method = ?config.method,
             "🔔 Registering new webhook"
         );
 
+        // Ends when the sender is dropped, once the waiting events are delivered
+        let (queue, mut waiting) = mpsc::channel(QUEUE_CAPACITY);
+        let client = Arc::clone(&self.client);
+        let worker_config = config.clone();
+        tokio::spawn(async move {
+            while let Some(payload) = waiting.recv().await {
+                Self::deliver_webhook(&client, &worker_config, &payload).await;
+            }
+        });
+
         let mut webhooks = self.webhooks.write().await;
-        webhooks.push(config);
+        webhooks.push(RegisteredWebhook { config, queue });
 
         tracing::debug!(total_webhooks = webhooks.len(), "✅ Webhook registered");
     }
 
     /// Processes an event and delivers it to matching webhooks
     ///
+    /// The delivery happens in the background.
+    ///
     /// # Arguments
     ///
     /// * `event` - The event to deliver
     pub async fn process_event(&self, event: &DownloadEvent) {
-        tracing::debug!(
-            event_type = event.event_type(),
-            download_id = event.download_id(),
-            "🔔 Processing event for webhook delivery"
-        );
+        for webhook in self.webhooks.read().await.iter() {
+            if !webhook.config.filter.matches(event) {
+                continue;
+            }
 
-        let webhooks = self.webhooks.read().await;
-        let mut matched_count = 0;
+            let waiting = webhook.queue.max_capacity() - webhook.queue.capacity();
+            if event.is_progress() && waiting >= MAX_QUEUED_WITH_PROGRESS {
+                continue;
+            }
 
-        for webhook in webhooks.iter() {
-            if webhook.filter.matches(event) {
-                matched_count += 1;
-                if let Err(e) = self.tx.try_send((webhook.clone(), event.clone())) {
-                    tracing::warn!(error = %e, "Webhook channel full, dropping event");
-                }
+            let payload = WebhookPayload {
+                event_type: event.event_type().to_string(),
+                download_id: event.download_id(),
+                timestamp: chrono::Utc::now().to_rfc3339(),
+                data: webhook
+                    .config
+                    .include_full_data
+                    .then(|| serde_json::to_value(event).ok())
+                    .flatten(),
+            };
+            if let Err(e) = webhook.queue.try_send(payload) {
+                tracing::warn!(url = redacted(&webhook.config.url), error = %e, "Webhook queue full, dropping event");
             }
         }
-
-        tracing::debug!(
-            event_type = event.event_type(),
-            total_webhooks = webhooks.len(),
-            matched_webhooks = matched_count,
-            "✅ Event processed for webhook delivery"
-        );
     }
 
     /// Returns the number of registered webhooks
@@ -411,36 +408,13 @@ impl WebhookDelivery {
     ///
     /// * `client` - HTTP client for sending requests
     /// * `config` - Webhook configuration
-    /// * `event` - Event to deliver
-    async fn deliver_webhook(client: Arc<Client>, config: WebhookConfig, event: DownloadEvent) {
-        tracing::debug!(
-            url = %config.url,
-            event_type = event.event_type(),
-            download_id = event.download_id(),
-            "🔔 Starting webhook delivery"
-        );
-
-        let payload = WebhookPayload {
-            event_type: event.event_type().to_string(),
-            download_id: event.download_id(),
-            timestamp: chrono::Utc::now().to_rfc3339(),
-            data: if config.include_full_data {
-                serde_json::to_value(&event).ok()
-            } else {
-                None
-            },
-        };
-
+    /// * `payload` - Payload to deliver
+    async fn deliver_webhook(client: &Client, config: &WebhookConfig, payload: &WebhookPayload) {
         let policy = config.retry_policy.clone();
 
         let result = policy
             .execute_with_condition(
-                || {
-                    let client = &client;
-                    let config = &config;
-                    let payload = &payload;
-                    async move { Self::send_webhook(client, config, payload).await }
-                },
+                || Self::send_webhook(client, config, payload),
                 |e: &String| {
                     // Don't retry permanent 4xx client errors (except 429 Too Many Requests)
                     !(e.starts_with("HTTP 4") && !e.starts_with("HTTP 429"))
@@ -450,10 +424,10 @@ impl WebhookDelivery {
 
         match result {
             Ok(_) => {
-                tracing::debug!(url = config.url, "✅ Webhook delivered successfully");
+                tracing::debug!(url = redacted(&config.url), "✅ Webhook delivered successfully");
             }
             Err(e) => {
-                tracing::error!(url = config.url, error = %e, "Webhook delivery failed after retries");
+                tracing::error!(url = redacted(&config.url), error = %e, "Webhook delivery failed after retries");
             }
         }
     }
@@ -471,7 +445,7 @@ impl WebhookDelivery {
     /// Ok(()) on success, Err with error message on failure
     async fn send_webhook(client: &Client, config: &WebhookConfig, payload: &WebhookPayload) -> Result<(), String> {
         tracing::debug!(
-            url = %config.url,
+            url = redacted(&config.url),
             method = ?config.method,
             event_type = %payload.event_type,
             "🔔 Sending webhook request"
@@ -498,14 +472,17 @@ impl WebhookDelivery {
         request = request.timeout(config.timeout);
 
         // Send request
-        let response = request.send().await.map_err(|e| format!("Request failed: {}", e))?;
+        let response = request
+            .send()
+            .await
+            .map_err(|e| format!("Request failed: {}", e.without_url()))?;
 
         // Check status code
         if !response.status().is_success() {
             let status = response.status();
 
             tracing::warn!(
-                url = %config.url,
+                url = redacted(&config.url),
                 status_code = status.as_u16(),
                 "🔔 Webhook request failed"
             );
@@ -514,7 +491,7 @@ impl WebhookDelivery {
         }
 
         tracing::debug!(
-            url = %config.url,
+            url = redacted(&config.url),
             status_code = response.status().as_u16(),
             "✅ Webhook request succeeded"
         );
@@ -526,16 +503,6 @@ impl WebhookDelivery {
 impl Default for WebhookDelivery {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-impl Clone for WebhookDelivery {
-    fn clone(&self) -> Self {
-        Self {
-            client: self.client.clone(),
-            webhooks: self.webhooks.clone(),
-            tx: self.tx.clone(),
-        }
     }
 }
 

@@ -66,6 +66,7 @@ const VALIDATION_ITERS: usize = 10_000;
 #[cfg(feature = "statistics")]
 const STATISTICS_ITERS: usize = 1_000;
 // Number of cache put+get cycle iterations.
+#[cfg(cache)]
 const CACHE_OPS_ITERS: usize = 500;
 
 struct ScenarioResult {

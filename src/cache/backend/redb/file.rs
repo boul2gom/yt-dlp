@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use redb::{Database, ReadableDatabase, ReadableTable};
 
-use super::{DEFAULT_FILE_TTL, FILES, THUMBNAILS, clean_redb_table, copy_to_cache};
+use super::{DEFAULT_FILE_TTL, FILES, THUMBNAILS, cached_copy_path, clean_redb_table, copy_to_cache};
 use crate::cache::backend::FileBackend;
 use crate::cache::video::{CachedFile, CachedThumbnail};
 use crate::error::Result;
@@ -82,8 +82,8 @@ impl FileBackend for RedbFileCache {
                 let bytes = entry.value();
                 if let Ok(cached) = serde_json::from_slice::<CachedFile>(bytes)
                     && !is_expired(cached.cached_at, ttl)
+                    && let Some(path) = cached_copy_path(&cache_dir, &cached.relative_path)
                 {
-                    let path = cache_dir.join(&cached.relative_path);
                     return Ok(Some((cached, path)));
                 }
             }
@@ -123,8 +123,8 @@ impl FileBackend for RedbFileCache {
                     && cached.video_id.as_deref() == Some(&vid)
                     && cached.format_id.as_deref() == Some(&fid)
                     && !is_expired(cached.cached_at, ttl)
+                    && let Some(path) = cached_copy_path(&cache_dir, &cached.relative_path)
                 {
-                    let path = cache_dir.join(&cached.relative_path);
                     return Ok(Some((cached, path)));
                 }
             }
@@ -164,8 +164,8 @@ impl FileBackend for RedbFileCache {
                     && cached.video_id.as_deref() == Some(&vid)
                     && cached.matches_preferences(&prefs)
                     && !is_expired(cached.cached_at, ttl)
+                    && let Some(path) = cached_copy_path(&cache_dir, &cached.relative_path)
                 {
-                    let path = cache_dir.join(&cached.relative_path);
                     return Ok(Some((cached, path)));
                 }
             }
@@ -230,8 +230,9 @@ impl FileBackend for RedbFileCache {
                     .map_err(|e| crate::error::Error::database("get file for remove", e))?
                 {
                     let bytes = entry.value();
-                    if let Ok(cached) = serde_json::from_slice::<CachedFile>(bytes) {
-                        let path = cache_dir.join(&cached.relative_path);
+                    if let Ok(cached) = serde_json::from_slice::<CachedFile>(bytes)
+                        && let Some(path) = cached_copy_path(&cache_dir, &cached.relative_path)
+                    {
                         let _ = std::fs::remove_file(path);
                     }
                 }
@@ -254,8 +255,8 @@ impl FileBackend for RedbFileCache {
         let cache_dir = self.cache_dir.clone();
 
         tokio::task::spawn_blocking(move || {
-            clean_redb_table(&db, FILES, ttl, &cache_dir, "file")?;
-            clean_redb_table(&db, THUMBNAILS, ttl, &cache_dir, "thumbnail")?;
+            clean_redb_table(&db, FILES, ttl, &cache_dir, None, "file")?;
+            clean_redb_table(&db, THUMBNAILS, ttl, &cache_dir, None, "thumbnail")?;
 
             Ok(())
         })
@@ -290,8 +291,8 @@ impl FileBackend for RedbFileCache {
                 if let Ok(cached) = serde_json::from_slice::<CachedThumbnail>(bytes)
                     && cached.video_id == vid
                     && !is_expired(cached.cached_at, ttl)
+                    && let Some(path) = cached_copy_path(&cache_dir, &cached.relative_path)
                 {
-                    let path = cache_dir.join(&cached.relative_path);
                     return Ok(Some((cached, path)));
                 }
             }
@@ -365,8 +366,8 @@ impl FileBackend for RedbFileCache {
                     && cached.video_id.as_deref() == Some(&vid)
                     && cached.language_code.as_deref() == Some(&lang)
                     && !is_expired(cached.cached_at, ttl)
+                    && let Some(path) = cached_copy_path(&cache_dir, &cached.relative_path)
                 {
-                    let path = cache_dir.join(&cached.relative_path);
                     return Ok(Some((cached, path)));
                 }
             }

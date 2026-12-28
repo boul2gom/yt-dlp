@@ -7,7 +7,7 @@ use crate::cache::config::CacheConfig;
 use crate::cache::files::DownloadCache;
 use crate::cache::playlist::PlaylistCache;
 use crate::cache::video::VideoCache;
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 /// Consolidated cache layer combining video, download, and playlist caches.
 ///
@@ -41,17 +41,26 @@ impl CacheLayer {
     pub async fn from_config(config: &CacheConfig) -> Result<Self> {
         tracing::debug!(config = %config, "⚙️ Building cache layer from config");
 
+        tokio::fs::create_dir_all(&config.cache_dir)
+            .await
+            .map_err(|e| Error::io_with_path("creating cache directory", &config.cache_dir, e))?;
+
         let videos = VideoCache::new(config, config.video_ttl).await?;
         let downloads = DownloadCache::new(config, config.download_ttl).await?;
         let playlists = PlaylistCache::new(config, config.playlist_ttl).await?;
 
-        tracing::debug!("✅ Cache layer initialized");
-
-        Ok(Self {
+        let layer = Self {
             videos,
             downloads,
             playlists,
-        })
+        };
+        // Otherwise expired entries, and copies of downloaded files, would pile up forever
+        if let Err(e) = layer.clean().await {
+            tracing::warn!(error = %e, "Failed to remove expired cache entries");
+        }
+
+        tracing::debug!("✅ Cache layer initialized");
+        Ok(layer)
     }
 
     /// Clean expired entries across all caches.

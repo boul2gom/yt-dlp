@@ -12,7 +12,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 
 use crate::error::Result;
-use crate::extractor::{ExtractorBase, VideoExtractor, execute_and_parse_playlist, execute_and_parse_video};
+use crate::extractor::{ExtractorBase, VideoExtractor, execute_and_parse_playlist, execute_and_parse_video, push_url};
 use crate::model::Video;
 use crate::model::playlist::Playlist;
 
@@ -283,7 +283,7 @@ impl Youtube {
         args.push(format!("--playlist-end={}", end));
 
         let url = format!("https://www.youtube.com/playlist?list={}", playlist_id);
-        args.push(url);
+        push_url(&mut args, &url);
 
         execute_and_parse_playlist(self.executable_path(), &args, self.timeout()).await
     }
@@ -344,7 +344,7 @@ impl Youtube {
         if let Some(json_arg) = args.iter_mut().find(|arg| *arg == "--dump-single-json") {
             *json_arg = "--dump-json".to_string();
         }
-        args.push(url);
+        push_url(&mut args, &url);
 
         execute_and_parse_video(self.executable_path(), &args, self.timeout()).await
     }

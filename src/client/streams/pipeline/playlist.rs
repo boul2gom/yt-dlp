@@ -1,11 +1,63 @@
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 use futures_util::stream::{FuturesUnordered, StreamExt};
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::Downloader;
 use crate::error::Error;
-use crate::model::playlist::{Playlist, PlaylistDownloadProgress};
+use crate::model::playlist::{Playlist, PlaylistDownloadProgress, PlaylistEntry};
+use crate::utils::validation::sanitize_filename;
+
+/// Container of the files produced for playlist items.
+const PLAYLIST_ITEM_EXTENSION: &str = "mp4";
+
+/// Names the file of each entry from the pattern.
+///
+/// Remote values are sanitized: a title or an ID must not be able to choose the directory.
+///
+/// Entries that would get the same name are numbered (`Title (2).mp4`), otherwise they would
+/// overwrite each other.
+fn playlist_filenames(pattern: &str, entries: &[PlaylistEntry]) -> Vec<String> {
+    let mut used = HashSet::new();
+    entries
+        .iter()
+        .enumerate()
+        .map(|(position, entry)| {
+            let title = if entry.title.is_empty() {
+                &entry.id
+            } else {
+                &entry.title
+            };
+            let name = pattern
+                .replace("%(playlist_index)s", &entry.index.unwrap_or(position + 1).to_string())
+                .replace("%(title)s", &sanitize_filename(title))
+                .replace("%(id)s", &sanitize_filename(&entry.id))
+                .replace("%(ext)s", PLAYLIST_ITEM_EXTENSION);
+
+            // Lowercase because macOS and Windows ignore the case of file names
+            let mut unique = name.clone();
+            let mut number = 2;
+            while !used.insert(unique.to_lowercase()) {
+                unique = with_number(&name, number);
+                number += 1;
+            }
+            unique
+        })
+        .collect()
+}
+
+/// Adds a number to a file name, before its extension.
+fn with_number(name: &str, number: usize) -> String {
+    let path = Path::new(name);
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = path
+        .extension()
+        .map_or(String::new(), |extension| format!(".{}", extension.to_string_lossy()));
+    path.with_file_name(format!("{stem} ({number}){extension}"))
+        .to_string_lossy()
+        .into_owned()
+}
 
 impl Downloader {
     /// Fetches playlist information from a URL.
@@ -72,8 +124,7 @@ impl Downloader {
                     url: url_str.to_string(),
                     playlist: p.clone(),
                     duration,
-                })
-                .await;
+                });
 
                 p
             }
@@ -89,8 +140,7 @@ impl Downloader {
                     url: url_str.to_string(),
                     error: e.to_string(),
                     duration,
-                })
-                .await;
+                });
 
                 return Err(e);
             }
@@ -250,22 +300,27 @@ impl Downloader {
     where
         F: Fn(PlaylistDownloadProgress) + Send + Sync + 'static,
     {
+        let max_concurrent = max_concurrent
+            .unwrap_or_else(|| {
+                self.download_manager
+                    .speed_profile()
+                    .max_playlist_concurrent_downloads()
+            })
+            .max(1);
         tracing::debug!(
             playlist_id = playlist.id,
             count = playlist.entry_count(),
-            max_concurrent = max_concurrent.unwrap_or(3),
+            max_concurrent = max_concurrent,
             "📋 Downloading playlist in parallel"
         );
 
-        let max_concurrent = max_concurrent.unwrap_or(3);
         let total_videos = playlist.entry_count();
         let mut completed = 0usize;
         let mut results = Vec::new();
         let mut tasks = FuturesUnordered::new();
-        let mut entry_iter = playlist.entries.iter().peekable();
+        let filenames = playlist_filenames(output_pattern.as_ref(), &playlist.entries);
+        let mut entry_iter = playlist.entries.iter().zip(filenames).enumerate();
 
-        let output_pattern = output_pattern.as_ref().to_string();
-        let progress_callback = progress_callback.map(Arc::new);
         let playlist_start = std::time::Instant::now();
 
         loop {
@@ -277,47 +332,36 @@ impl Downloader {
 
             // Spawn tasks up to max_concurrent limit
             while tasks.len() < max_concurrent {
-                let Some(entry) = entry_iter.next() else {
+                let Some((position, (entry, filename))) = entry_iter.next() else {
                     break;
                 };
 
                 if !entry.is_available() {
                     completed += 1;
-                    self.handle_unavailable_playlist_entry(
-                        entry,
-                        playlist,
-                        total_videos,
-                        completed,
-                        &progress_callback,
-                        &mut results,
-                    )
-                    .await;
+                    let result = self.reject_unavailable_playlist_entry(entry, playlist, completed, &progress_callback);
+                    results.push((position, result));
                     continue;
                 }
 
-                let task = self
-                    .spawn_playlist_download_task(entry, &output_pattern, playlist, total_videos)
-                    .await;
-                tasks.push(task);
+                let download = self.spawn_playlist_download_task(entry, filename, playlist);
+                tasks.push(async move { (position, entry, download.await) });
             }
 
             if tasks.is_empty() {
                 break;
             }
 
-            if let Some(result) = tasks.next().await {
+            if let Some((position, entry, result)) = tasks.next().await {
                 completed += 1;
-                self.handle_playlist_task_result(
-                    result,
-                    playlist,
-                    total_videos,
-                    completed,
-                    &progress_callback,
-                    &mut results,
-                )
-                .await;
+                let result = result.unwrap_or_else(|e| Err(Error::runtime("playlist download task", e)));
+                self.report_playlist_entry(entry, &result, playlist, completed, &progress_callback);
+                results.push((position, result));
             }
         }
+
+        // Downloads finish in any order, callers expect the order of the playlist
+        results.sort_unstable_by_key(|(position, _)| *position);
+        let results: Vec<_> = results.into_iter().map(|(_, result)| result).collect();
 
         let successful = results.iter().filter(|r| r.is_ok()).count();
         let failed = results.len() - successful;
@@ -329,8 +373,7 @@ impl Downloader {
             successful,
             failed,
             duration: playlist_duration,
-        })
-        .await;
+        });
 
         tracing::info!(
             successful = successful,
@@ -342,229 +385,147 @@ impl Downloader {
         Ok(results)
     }
 
-    async fn handle_unavailable_playlist_entry<F>(
+    /// Reports that an entry cannot be downloaded, and returns its result.
+    fn reject_unavailable_playlist_entry<F>(
         &self,
-        entry: &crate::model::playlist::PlaylistEntry,
+        entry: &PlaylistEntry,
         playlist: &Playlist,
-        total_videos: usize,
         completed: usize,
-        progress_callback: &Option<Arc<F>>,
-        results: &mut Vec<crate::error::Result<PathBuf>>,
-    ) where
-        F: Fn(PlaylistDownloadProgress) + Send + Sync + 'static,
+        progress_callback: &Option<F>,
+    ) -> crate::error::Result<PathBuf>
+    where
+        F: Fn(PlaylistDownloadProgress),
     {
         tracing::warn!(title = entry.title, id = entry.id, "Skipping unavailable video");
 
-        self.emit_event(crate::events::DownloadEvent::PlaylistItemFailed {
+        let error = Error::video_fetch(&entry.url, format!("Video {} is not available", entry.id));
+        let result = Err(error);
+        self.report_playlist_entry(entry, &result, playlist, completed, progress_callback);
+        result
+    }
+
+    /// Downloads an entry in the background. Dropping the handle stops the download.
+    fn spawn_playlist_download_task(
+        &self,
+        entry: &PlaylistEntry,
+        filename: String,
+        playlist: &Playlist,
+    ) -> AbortOnDropHandle<crate::error::Result<PathBuf>> {
+        self.emit_event(crate::events::DownloadEvent::PlaylistItemStarted {
             playlist_id: playlist.id.clone(),
             index: entry.index.unwrap_or(0),
-            total: total_videos,
+            total: playlist.entry_count(),
             video_id: entry.id.clone(),
-            error: format!("Video {} is not available", entry.id),
-        })
-        .await;
+        });
+
+        let downloader = self.clone();
+        let url = entry.url.clone();
+        AbortOnDropHandle::new(tokio::spawn(async move {
+            tracing::debug!(url = url, filename = filename, "📥 Downloading video from playlist");
+
+            let video = downloader.fetch_video_infos(url).await?;
+            downloader.download_video(&video, &filename).await
+        }))
+    }
+
+    /// Announces the outcome of an entry with an event, and to the progress callback.
+    fn report_playlist_entry<F>(
+        &self,
+        entry: &PlaylistEntry,
+        result: &crate::error::Result<PathBuf>,
+        playlist: &Playlist,
+        completed: usize,
+        progress_callback: &Option<F>,
+    ) where
+        F: Fn(PlaylistDownloadProgress),
+    {
+        let playlist_id = playlist.id.clone();
+        let index = entry.index.unwrap_or(0);
+        let total = playlist.entry_count();
+        let video_id = entry.id.clone();
+
+        self.emit_event(match result {
+            Ok(path) => crate::events::DownloadEvent::PlaylistItemCompleted {
+                playlist_id,
+                index,
+                total,
+                video_id,
+                output_path: path.clone(),
+            },
+            Err(e) => crate::events::DownloadEvent::PlaylistItemFailed {
+                playlist_id,
+                index,
+                total,
+                video_id,
+                error: e.to_string(),
+            },
+        });
 
         if let Some(callback) = progress_callback {
             callback(PlaylistDownloadProgress {
                 entry: entry.clone(),
-                result: Err(format!("Video {} is not available", entry.id)),
+                result: match result {
+                    Ok(path) => Ok(path.clone()),
+                    Err(e) => Err(e.to_string()),
+                },
                 completed,
-                total: total_videos,
+                total,
             });
         }
-
-        results.push(Err(Error::video_fetch(
-            &entry.url,
-            format!("Video {} is not available", entry.id),
-        )));
     }
 
-    async fn spawn_playlist_download_task(
-        &self,
-        entry: &crate::model::playlist::PlaylistEntry,
-        output_pattern: &str,
-        playlist: &Playlist,
-        total_videos: usize,
-    ) -> tokio::task::JoinHandle<(crate::model::playlist::PlaylistEntry, crate::error::Result<PathBuf>)> {
-        let entry = entry.clone();
-        let output_pattern = output_pattern.to_string();
-        let youtube = self.clone();
-        let playlist_id = playlist.id.clone();
-
-        self.emit_event(crate::events::DownloadEvent::PlaylistItemStarted {
-            playlist_id,
-            index: entry.index.unwrap_or(0),
-            total: total_videos,
-            video_id: entry.id.clone(),
-        })
-        .await;
-
-        tokio::spawn(async move {
-            tracing::debug!(
-                video_id = entry.id,
-                index = entry.index.unwrap_or(0),
-                "📥 Downloading video from playlist"
-            );
-
-            let video = match youtube.fetch_video_infos(entry.url.clone()).await {
-                Ok(v) => v,
-                Err(e) => return (entry, Err(e)),
-            };
-
-            let filename = output_pattern
-                .replace("%(playlist_index)s", &entry.index.unwrap_or(0).to_string())
-                .replace("%(title)s", &crate::utils::validation::sanitize_filename(&entry.title))
-                .replace("%(id)s", &entry.id);
-
-            let download_result = youtube.download_video(&video, &filename).await;
-
-            if download_result.is_ok() {
-                tracing::info!(
-                    title = entry.title,
-                    index = entry.index.unwrap_or(0),
-                    "✅ Downloaded video from playlist"
-                );
-            }
-
-            (entry, download_result)
-        })
-    }
-
-    async fn handle_playlist_task_result<F>(
-        &self,
-        result: std::result::Result<
-            (crate::model::playlist::PlaylistEntry, crate::error::Result<PathBuf>),
-            tokio::task::JoinError,
-        >,
-        playlist: &Playlist,
-        total_videos: usize,
-        completed: usize,
-        progress_callback: &Option<Arc<F>>,
-        results: &mut Vec<crate::error::Result<PathBuf>>,
-    ) where
-        F: Fn(PlaylistDownloadProgress) + Send + Sync + 'static,
-    {
-        match result {
-            Ok((entry, download_result)) => {
-                self.emit_playlist_item_event(&entry, &download_result, playlist, total_videos)
-                    .await;
-
-                if let Some(callback) = progress_callback {
-                    let result_for_progress = download_result.as_ref().map(|p| p.clone()).map_err(|e| e.to_string());
-                    callback(PlaylistDownloadProgress {
-                        entry,
-                        result: result_for_progress,
-                        completed,
-                        total: total_videos,
-                    });
-                }
-
-                results.push(download_result);
-            }
-            Err(e) => {
-                results.push(Err(Error::runtime("playlist download task", e)));
-            }
-        }
-    }
-
-    async fn emit_playlist_item_event(
-        &self,
-        entry: &crate::model::playlist::PlaylistEntry,
-        download_result: &crate::error::Result<PathBuf>,
-        playlist: &Playlist,
-        total_videos: usize,
-    ) {
-        match download_result {
-            Ok(path) => {
-                self.emit_event(crate::events::DownloadEvent::PlaylistItemCompleted {
-                    playlist_id: playlist.id.clone(),
-                    index: entry.index.unwrap_or(0),
-                    total: total_videos,
-                    video_id: entry.id.clone(),
-                    output_path: path.clone(),
-                })
-                .await;
-            }
-            Err(e) => {
-                self.emit_event(crate::events::DownloadEvent::PlaylistItemFailed {
-                    playlist_id: playlist.id.clone(),
-                    index: entry.index.unwrap_or(0),
-                    total: total_videos,
-                    video_id: entry.id.clone(),
-                    error: e.to_string(),
-                })
-                .await;
-            }
-        }
-    }
-
-    /// Downloads specific videos from a playlist by their indices.
+    /// Downloads specific videos from a playlist, like [`Self::download_playlist`].
     ///
     /// # Arguments
     ///
     /// * `playlist` - The `Playlist` metadata struct.
-    /// * `indices` - A slice of indices (0-based) of videos to download.
+    /// * `indices` - A slice of indices (0-based) of videos to download. Unknown ones are ignored.
     /// * `output_pattern` - pattern for output filenames.
     ///
     /// # Returns
     ///
-    /// A vector of paths to the downloaded video files.
+    /// The paths of the videos that could be downloaded, in the order of `indices`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error if no video could be downloaded.
     pub async fn download_playlist_items(
         &self,
         playlist: &Playlist,
         indices: &[usize],
         output_pattern: impl AsRef<str>,
     ) -> crate::error::Result<Vec<PathBuf>> {
-        tracing::debug!(
-            count = indices.len(),
-            playlist_id = playlist.id,
-            "📋 Downloading specific videos from playlist"
-        );
-
-        let mut downloaded_files = Vec::new();
-
-        for &index in indices {
-            if let Some(entry) = playlist.get_entry_by_index(index) {
-                if !entry.is_available() {
-                    tracing::warn!(index = index, title = entry.title, "Skipping unavailable video");
-                    continue;
-                }
-
-                // Fetch full video info
-                let video = self.fetch_video_infos(entry.url.clone()).await?;
-
-                // Generate filename from pattern
-                let filename = output_pattern
-                    .as_ref()
-                    .replace("%(playlist_index)s", &index.to_string())
-                    .replace("%(title)s", &crate::utils::validation::sanitize_filename(&entry.title))
-                    .replace("%(id)s", &entry.id);
-
-                // Download the video
-                let video_path = self.download_video(&video, &filename).await?;
-                downloaded_files.push(video_path);
-
-                tracing::info!(index = index, title = entry.title, "✅ Downloaded video");
-            } else {
-                tracing::warn!(index = index, "Index out of bounds for playlist");
-            }
-        }
-
-        Ok(downloaded_files)
+        let entries = indices
+            .iter()
+            .filter_map(|&index| {
+                let mut entry = playlist.get_entry_by_index(index)?.clone();
+                entry.index.get_or_insert(index + 1);
+                Some(entry)
+            })
+            .collect();
+        let selection = Playlist {
+            entries,
+            ..playlist.clone()
+        };
+        self.download_playlist(&selection, output_pattern).await
     }
 
-    /// Downloads a range of videos from a playlist.
+    /// Downloads a range of videos from a playlist, like [`Self::download_playlist`].
     ///
     /// # Arguments
     ///
     /// * `playlist` - The `Playlist` metadata struct.
-    /// * `start` - The start index (inclusive).
-    /// * `end` - The end index (inclusive).
+    /// * `start` - The start index (0-based, inclusive).
+    /// * `end` - The end index (0-based, inclusive).
     /// * `output_pattern` - pattern for output filenames.
     ///
     /// # Returns
     ///
-    /// A vector of paths to the downloaded video files.
+    /// The paths of the videos that could be downloaded, in the order of the playlist.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error if no video could be downloaded.
     pub async fn download_playlist_range(
         &self,
         playlist: &Playlist,
@@ -572,39 +533,8 @@ impl Downloader {
         end: usize,
         output_pattern: impl AsRef<str>,
     ) -> crate::error::Result<Vec<PathBuf>> {
-        tracing::debug!(
-            start = start,
-            end = end,
-            playlist_id = playlist.id,
-            "📋 Downloading playlist range"
-        );
-
-        let entries = playlist.get_entries_in_range(start, end);
-        let mut downloaded_files = Vec::new();
-
-        for entry in entries {
-            if !entry.is_available() {
-                tracing::warn!(title = entry.title, id = entry.id, "Skipping unavailable video");
-                continue;
-            }
-
-            // Fetch full video info
-            let video = self.fetch_video_infos(entry.url.clone()).await?;
-
-            // Generate filename from pattern
-            let filename = output_pattern
-                .as_ref()
-                .replace("%(playlist_index)s", &entry.index.unwrap_or(0).to_string())
-                .replace("%(title)s", &crate::utils::validation::sanitize_filename(&entry.title))
-                .replace("%(id)s", &entry.id);
-
-            // Download the video
-            let video_path = self.download_video(&video, &filename).await?;
-            downloaded_files.push(video_path);
-
-            tracing::info!(title = entry.title, "✅ Downloaded video");
-        }
-
-        Ok(downloaded_files)
+        let end = end.min(playlist.entry_count().saturating_sub(1));
+        let indices: Vec<usize> = (start..=end).collect();
+        self.download_playlist_items(playlist, &indices, output_pattern).await
     }
 }

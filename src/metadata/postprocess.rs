@@ -10,6 +10,8 @@ use crate::client::Libraries;
 use crate::download::config::postprocess::PostProcessConfig;
 use crate::error::{Error, Result};
 use crate::executor::Executor;
+use crate::utils::fs::{TempFileGuard, create_temp_path};
+use crate::utils::{try_extension, try_path_str};
 
 /// Applies post-processing to a video file using FFmpeg.
 ///
@@ -55,17 +57,9 @@ pub async fn apply_postprocess(
         return Ok(input_path);
     }
 
-    let input_str = input_path.to_str().ok_or_else(|| Error::PathValidation {
-        path: input_path.clone(),
-        reason: "Invalid UTF-8 in path".to_string(),
-    })?;
-
-    let output_str = output_path.to_str().ok_or_else(|| Error::PathValidation {
-        path: output_path.clone(),
-        reason: "Invalid UTF-8 in path".to_string(),
-    })?;
-
-    let args = build_ffmpeg_command(input_str, output_str, config)?;
+    // Written apart: the output may be the input, and a failure must not damage an existing file
+    let mut temp_output = TempFileGuard::new(create_temp_path(&output_path, &try_extension(&output_path)?));
+    let args = build_ffmpeg_command(try_path_str(&input_path)?, try_path_str(temp_output.path())?, config)?;
 
     tracing::debug!(
         input_path = ?input_path,
@@ -92,6 +86,10 @@ pub async fn apply_postprocess(
     }
 
     result?;
+    tokio::fs::rename(temp_output.path(), &output_path)
+        .await
+        .map_err(|e| Error::io_with_path("moving post-processed file", &output_path, e))?;
+    temp_output.disarm();
     Ok(output_path)
 }
 

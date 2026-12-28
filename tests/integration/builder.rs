@@ -2,12 +2,12 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use assert_matches::assert_matches;
-use yt_dlp::DownloaderBuilder;
 use yt_dlp::client::deps::Libraries;
 use yt_dlp::client::proxy::{ProxyConfig, ProxyType};
 use yt_dlp::download::SpeedProfile;
 use yt_dlp::error::Error;
 use yt_dlp::extractor::ExtractorBase;
+use yt_dlp::{Downloader, DownloaderBuilder};
 
 fn fake_libraries() -> Libraries {
     Libraries::new(PathBuf::from("/tmp/fake-yt-dlp"), PathBuf::from("/tmp/fake-ffmpeg"))
@@ -254,7 +254,7 @@ async fn build_with_invalid_proxy_returns_error() {
 // with_cache_config (feature: cache)
 // ---------------------------------------------------------------------------
 
-#[cfg(persistent_cache)]
+#[cfg(feature = "cache-json")]
 #[tokio::test]
 async fn build_with_cache() {
     let dir = tempfile::tempdir().expect("tempdir failed");
@@ -409,4 +409,55 @@ async fn build_with_proxy_auth_propagates_to_extractors() {
         has_proxy_arg_pair(&downloader.generic_extractor().build_base_args(), expected_url),
         "generic extractor args should include proxy auth URL"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Options reach yt-dlp
+// ---------------------------------------------------------------------------
+
+/// Asserts that both extractors run yt-dlp with `expected` and time out after `timeout`.
+fn assert_extractors_use(downloader: &Downloader, expected: &[&str], timeout: Duration) {
+    let extractors: [&dyn ExtractorBase; 2] = [downloader.youtube_extractor(), downloader.generic_extractor()];
+    for extractor in extractors {
+        let args = extractor.build_base_args();
+        for arg in expected {
+            assert!(args.iter().any(|a| a == arg), "missing {arg} in {args:?}");
+        }
+        assert_eq!(extractor.timeout(), timeout);
+    }
+}
+
+#[tokio::test]
+async fn options_reach_both_extractors() {
+    let dir = tempfile::tempdir().expect("tempdir failed");
+    let mut downloader = DownloaderBuilder::new(fake_libraries(), dir.path())
+        .with_args(vec!["--geo-bypass".to_string()])
+        .with_user_agent("agent/1")
+        .with_timeout(Duration::from_secs(7))
+        .with_proxy(ProxyConfig::new(ProxyType::Http, "http://127.0.0.1:8080"))
+        .with_cookies("cookies.txt")
+        .build()
+        .await
+        .expect("build failed");
+    let connection = ["--proxy", "http://127.0.0.1:8080", "--cookies=cookies.txt"];
+    assert_extractors_use(&downloader, &connection, Duration::from_secs(7));
+    assert_extractors_use(
+        &downloader,
+        &["--geo-bypass", "--user-agent=agent/1"],
+        Duration::from_secs(7),
+    );
+
+    downloader
+        .set_args(vec!["--force-ipv4".to_string()])
+        .add_arg("--no-playlist")
+        .set_user_agent("agent/2")
+        .set_timeout(Duration::from_secs(9))
+        .set_netrc();
+
+    // Replacing the custom arguments must not silently drop the proxy
+    assert_extractors_use(&downloader, &connection, Duration::from_secs(9));
+    let changed = ["--force-ipv4", "--no-playlist", "--user-agent=agent/2", "--netrc"];
+    assert_extractors_use(&downloader, &changed, Duration::from_secs(9));
+    let args = downloader.generic_extractor().build_base_args();
+    assert!(!args.iter().any(|a| a == "--geo-bypass" || a == "--user-agent=agent/1"));
 }

@@ -1,4 +1,4 @@
-use crate::common::assertions::assert_file_exists;
+use crate::common::assertions::assert_same_as_fixture;
 use crate::common::fixtures;
 use crate::helpers;
 
@@ -19,7 +19,7 @@ async fn download_video_stream_via_pipeline() {
     );
 
     let path = result.unwrap();
-    assert_file_exists(&path);
+    assert_same_as_fixture(&path, "small.bin");
 }
 
 /// Download a video-only stream to an exact path.
@@ -40,7 +40,7 @@ async fn download_video_stream_to_path() {
         result.err()
     );
 
-    assert_file_exists(&exact);
+    assert_same_as_fixture(&exact, "small.bin");
 }
 
 /// Download a specific format by reference.
@@ -61,7 +61,7 @@ async fn download_format_by_reference() {
     assert!(result.is_ok(), "download_format failed: {:?}", result.err());
 
     let path = result.unwrap();
-    assert_file_exists(&path);
+    assert_same_as_fixture(&path, "small.bin");
 }
 
 /// Download a format to a specific path.
@@ -82,7 +82,7 @@ async fn download_format_to_exact_path() {
     let result = downloader.download_format_to_path(format, &exact).await;
     assert!(result.is_ok(), "download_format_to_path failed: {:?}", result.err());
 
-    assert_file_exists(&exact);
+    assert_same_as_fixture(&exact, "small.bin");
 }
 
 /// Download a thumbnail using the Downloader pipeline.
@@ -100,7 +100,7 @@ async fn download_thumbnail() {
         .await;
     assert!(result.is_ok(), "download_thumbnail failed: {:?}", result.err());
 
-    assert_file_exists(&result.unwrap());
+    assert_eq!(std::fs::read(result.unwrap()).unwrap(), [0xFF, 0xD8, 0xFF, 0xE0]);
 }
 
 /// The fluent `download_and_continue` method calls `download_video` which needs ffmpeg.

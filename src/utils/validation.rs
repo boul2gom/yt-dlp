@@ -3,10 +3,16 @@
 //! This module provides functions to validate YouTube URLs and sanitize file paths
 //! to prevent security vulnerabilities like path traversal attacks.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::error::{Error, Result};
 use crate::extractor::Youtube;
+
+/// Longest sanitized file name. Filesystems accept 255 bytes, some of which go to the suffixes
+/// that the caller and the temporary files add.
+const MAX_FILENAME_BYTES: usize = 200;
+/// Longest text after the last dot that is kept as an extension when a name is shortened.
+const MAX_EXTENSION_BYTES: usize = 10;
 
 /// Validates a YouTube URL.
 ///
@@ -171,7 +177,7 @@ pub fn sanitize_path(path: impl Into<PathBuf>) -> Result<PathBuf> {
 ///
 /// # Returns
 ///
-/// Returns a sanitized filename with unsafe characters removed or replaced.
+/// Returns a sanitized filename with unsafe characters removed or replaced, shortened to 200 bytes.
 ///
 /// # Examples
 ///
@@ -201,15 +207,18 @@ pub fn sanitize_filename(filename: &str) -> String {
         result.push(c);
     }
 
-    // Compute trimmed length up front so `result` is not borrowed when potentially moved
-    let trimmed_len = result.trim().len();
-    let result = if trimmed_len == 0 {
-        "download".to_string()
-    } else if trimmed_len == result.len() {
-        result
-    } else {
-        result.trim().to_string()
-    };
+    let mut result = result.trim().to_string();
+    if result.len() > MAX_FILENAME_BYTES {
+        let extension = Path::new(&result).extension().and_then(|extension| extension.to_str());
+        let suffix = extension
+            .filter(|extension| extension.len() <= MAX_EXTENSION_BYTES)
+            .map_or(String::new(), |extension| format!(".{extension}"));
+        result.truncate(result.floor_char_boundary(MAX_FILENAME_BYTES - suffix.len()));
+        result.push_str(&suffix);
+    }
+    if result.trim_matches('.').is_empty() {
+        result = "download".to_string();
+    }
 
     tracing::debug!(
         original_filename = filename,

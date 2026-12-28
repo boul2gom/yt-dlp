@@ -101,6 +101,35 @@ async fn download_playlist_items_fails_without_ytdlp() {
     );
 }
 
+/// Entries with the same title must not overwrite each other, and keep the order of the playlist.
+#[cfg(unix)]
+#[tokio::test]
+async fn entries_with_the_same_title_get_their_own_file() {
+    let server = helpers::setup_e2e_server().await;
+    let tmp = fixtures::temp_test_dir();
+    let json = fixtures::load_json_string("video.json").replace("{{MOCK_SERVER}}", &server.uri());
+    let libraries = crate::common::binaries::logging_libraries(tmp.path(), &json);
+    let downloader = yt_dlp::Downloader::builder(libraries, tmp.path().join("out"))
+        .build()
+        .await
+        .expect("build failed");
+    let mut playlist = helpers::load_e2e_playlist();
+    for entry in &mut playlist.entries {
+        entry.title = "Same".to_string();
+    }
+
+    let paths = downloader
+        .download_playlist_range(&playlist, 0, 2, "%(title)s.%(ext)s")
+        .await
+        .expect("download failed");
+
+    let names: Vec<_> = paths
+        .iter()
+        .map(|path| path.file_name().unwrap().to_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Same.mp4", "Same (2).mp4", "Same (3).mp4"]);
+}
+
 /// Multiple formats can be downloaded independently via the download manager
 /// to simulate what a playlist download would do internally.
 #[tokio::test]

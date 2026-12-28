@@ -17,6 +17,10 @@ use crate::error::Result;
 use crate::model::Video;
 use crate::model::playlist::Playlist;
 use crate::model::selector::FormatPreferences;
+#[cfg(persistent_cache)]
+use crate::utils::fs::copy_file;
+#[cfg(persistent_cache)]
+use crate::utils::validation::sanitize_path;
 
 #[cfg(feature = "cache-json")]
 pub mod json;
@@ -57,14 +61,29 @@ pub(crate) fn url_hash(url: &str) -> String {
 /// Copy a source file into the cache directory, creating parent directories as needed.
 ///
 /// Returns the destination path (`cache_dir` joined with `relative_path`).
+///
+/// # Errors
+///
+/// Returns an error if `relative_path` leaves the cache directory or if the copy fails.
 #[cfg(persistent_cache)]
 pub(crate) async fn copy_to_cache(cache_dir: &Path, relative_path: &str, source_path: &Path) -> Result<PathBuf> {
-    let dest_path = cache_dir.join(relative_path);
+    let dest_path = cache_dir.join(sanitize_path(relative_path)?);
     if let Some(parent) = dest_path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    tokio::fs::copy(source_path, &dest_path).await?;
+    copy_file(source_path, &dest_path).await?;
     Ok(dest_path)
+}
+
+/// Locates the cached copy described by `relative_path`.
+///
+/// Returns `None` when the copy no longer exists, or when the path leaves the cache directory:
+/// versions up to 2.11.2 stored the absolute path of the user's own file, which must never be
+/// served nor deleted.
+#[cfg(persistent_cache)]
+pub(crate) fn cached_copy_path(cache_dir: &Path, relative_path: &str) -> Option<PathBuf> {
+    let path = cache_dir.join(sanitize_path(relative_path).ok()?);
+    path.is_file().then_some(path)
 }
 
 /// Delegates a method call to the active backend variant.

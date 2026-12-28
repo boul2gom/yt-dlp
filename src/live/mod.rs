@@ -4,7 +4,7 @@
 //! - **Reqwest** (primary): Pure-Rust segment fetcher with zero-copy writes.
 //! - **FFmpeg** (fallback): Delegates to an FFmpeg process with `-c copy`.
 //!
-//! Recording is controlled via a [`CancellationToken`](tokio_util::sync::CancellationToken)
+//! Recording is controlled via a [`CancellationToken`]
 //! and optionally bounded by a maximum duration. Events are emitted through
 //! the crate's event bus for progress tracking.
 
@@ -17,7 +17,7 @@ pub mod recording;
 #[cfg(feature = "live-streaming")]
 pub mod streaming;
 
-#[cfg(feature = "live-streaming")]
+#[cfg(any(feature = "live-recording", feature = "live-streaming"))]
 pub use core::LiveFragment;
 use std::fmt;
 #[cfg(feature = "live-recording")]
@@ -40,7 +40,8 @@ use crate::error::{Error, Result};
 #[cfg(feature = "live-recording")]
 use crate::events::types::RecordingMethod;
 use crate::model::Video;
-use crate::model::format::{Format, Protocol};
+use crate::model::format::{Format, HttpHeaders, Protocol};
+use crate::utils::http::{HttpClientConfig, build_http_client};
 
 /// Common configuration shared across live recording engines.
 #[cfg(feature = "live-recording")]
@@ -235,12 +236,7 @@ impl<'a> LiveRecordingBuilder<'a> {
 
         match self.method {
             RecordingMethod::Native => {
-                let client = Arc::new(
-                    reqwest::Client::builder()
-                        .tcp_nodelay(true)
-                        .build()
-                        .map_err(|e| Error::http(&resolved.stream_url, "building HTTP client", e))?,
-                );
+                let client = build_live_client(self.downloader, &resolved)?;
 
                 let config = RecordingConfig {
                     stream_url: resolved.stream_url,
@@ -266,7 +262,8 @@ impl<'a> LiveRecordingBuilder<'a> {
                     event_bus: self.downloader.event_bus.clone(),
                 };
 
-                let recorder = FfmpegLiveRecorder::new(config, &self.downloader.libraries.ffmpeg);
+                let recorder = FfmpegLiveRecorder::new(config, &self.downloader.libraries.ffmpeg)
+                    .with_input_args(ffmpeg_input_args(self.downloader, &resolved.http_headers));
                 recorder.record().await
             }
         }
@@ -372,12 +369,7 @@ impl<'a> LiveStreamBuilder<'a> {
             "📥 Starting live fragment stream"
         );
 
-        let client = Arc::new(
-            reqwest::Client::builder()
-                .tcp_nodelay(true)
-                .build()
-                .map_err(|e| Error::http(&resolved.stream_url, "building HTTP client", e))?,
-        );
+        let client = build_live_client(self.downloader, &resolved)?;
 
         let config = LiveStreamConfig {
             stream_url: resolved.stream_url,
@@ -398,6 +390,37 @@ impl<'a> LiveStreamBuilder<'a> {
 struct ResolvedLiveFormat {
     stream_url: String,
     quality: String,
+    http_headers: HttpHeaders,
+}
+
+/// Builds a client with the downloader's proxy and the headers the site expects for this format.
+#[cfg(any(feature = "live-recording", feature = "live-streaming"))]
+fn build_live_client(downloader: &Downloader, format: &ResolvedLiveFormat) -> Result<Arc<reqwest::Client>> {
+    build_http_client(HttpClientConfig {
+        proxy: downloader.proxy.as_ref(),
+        user_agent: downloader.user_agent.clone(),
+        default_headers: Some(format.http_headers.to_header_map()),
+        ..Default::default()
+    })
+}
+
+/// Returns the FFmpeg options equivalent to [`build_live_client`].
+#[cfg(feature = "live-recording")]
+fn ffmpeg_input_args(downloader: &Downloader, http_headers: &HttpHeaders) -> Vec<String> {
+    let headers: String = http_headers
+        .to_header_map()
+        .iter()
+        .filter_map(|(name, value)| Some(format!("{name}: {}\r\n", value.to_str().ok()?)))
+        .collect();
+
+    let mut args = Vec::new();
+    if !headers.is_empty() {
+        args.extend(["-headers".to_string(), headers]);
+    }
+    if let Some(proxy) = &downloader.proxy {
+        args.extend(["-http_proxy".to_string(), proxy.to_ytdlp_arg()]);
+    }
+    args
 }
 
 #[cfg(any(feature = "live-recording", feature = "live-streaming"))]
@@ -443,7 +466,11 @@ fn resolve_live_format(video: &Video, format: Option<&Format>, mode: LiveMode) -
         .map(|h| format!("{h}p"))
         .unwrap_or_else(|| "unknown".to_string());
 
-    Ok(ResolvedLiveFormat { stream_url, quality })
+    Ok(ResolvedLiveFormat {
+        stream_url,
+        quality,
+        http_headers: format.download_info.http_headers.clone(),
+    })
 }
 
 #[cfg(any(feature = "live-recording", feature = "live-streaming"))]

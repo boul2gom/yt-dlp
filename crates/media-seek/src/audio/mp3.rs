@@ -204,6 +204,7 @@ pub(crate) async fn parse<F: RangeFetcher>(
     Ok(ContainerIndex {
         init_end_byte: frame_start as u64,
         inner: Inner::Linear {
+            data_start: frame_start as u64,
             byte_rate,
             block_align: 1,
         },
@@ -398,6 +399,7 @@ fn parse_free_format(probe: &[u8], audio_start: usize) -> Result<ContainerIndex>
     Ok(ContainerIndex {
         init_end_byte: free_pos as u64,
         inner: Inner::Linear {
+            data_start: free_pos as u64,
             byte_rate,
             block_align: frame_size as u64,
         },
@@ -582,6 +584,7 @@ fn parse_xing(
         return Ok(ContainerIndex {
             init_end_byte: frame_start_byte,
             inner: Inner::Linear {
+                data_start: frame_start_byte,
                 byte_rate: FALLBACK_BYTE_RATE,
                 block_align: 1,
             },
@@ -602,6 +605,7 @@ fn parse_xing(
     Ok(ContainerIndex {
         init_end_byte: frame_start_byte,
         inner: Inner::Linear {
+            data_start: frame_start_byte,
             byte_rate,
             block_align: 1,
         },
@@ -692,6 +696,7 @@ fn parse_vbri(
         return Ok(ContainerIndex {
             init_end_byte: frame_start_byte,
             inner: Inner::Linear {
+                data_start: frame_start_byte,
                 byte_rate,
                 block_align: 1,
             },
@@ -705,7 +710,7 @@ fn parse_vbri(
     let mut byte_cursor = frame_start_byte;
     for i in 0..table_size {
         let off = table_start + i * entry_bytes;
-        let chunk_bytes = assemble_entry_value(frame, off, entry_bytes) * table_scale;
+        let chunk_bytes = assemble_entry_value(frame, off, entry_bytes).saturating_mul(table_scale);
         let start_secs = i as f64 * frames_per_entry as f64 * spf as f64 / sample_rate as f64;
         let end_secs = (i + 1) as f64 * frames_per_entry as f64 * spf as f64 / sample_rate as f64;
         segments.push(SegmentEntry {
@@ -714,7 +719,7 @@ fn parse_vbri(
             byte_offset: byte_cursor,
             byte_size: chunk_bytes,
         });
-        byte_cursor += chunk_bytes;
+        byte_cursor = byte_cursor.saturating_add(chunk_bytes);
     }
 
     Ok(ContainerIndex {

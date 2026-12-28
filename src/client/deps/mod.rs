@@ -145,7 +145,7 @@ impl LibraryInstaller {
     ///
     /// * `custom_name` - Optional custom name for the executable.
     pub async fn install_ffmpeg(&self, custom_name: Option<String>) -> Result<PathBuf> {
-        self.install_ffmpeg_from_repo("boul2gom", "ffmpeg-builds", custom_name)
+        self.install_ffmpeg_from_repo("boul2gom", "ffmpeg-builds", None, custom_name)
             .await
     }
 
@@ -155,11 +155,13 @@ impl LibraryInstaller {
     ///
     /// * `owner` - The owner of the repository.
     /// * `repo` - The name of the repository.
+    /// * `auth_token` - Optional GitHub token to avoid rate limits.
     /// * `custom_name` - Optional custom name for the executable.
     pub async fn install_ffmpeg_from_repo(
         &self,
         owner: impl Into<String>,
         repo: impl Into<String>,
+        auth_token: Option<String>,
         custom_name: Option<String>,
     ) -> Result<PathBuf> {
         tracing::debug!(
@@ -173,7 +175,7 @@ impl LibraryInstaller {
         let fetcher = FfmpegFetcher::new(owner, repo);
         let archive = self.destination.join("ffmpeg-release.zip");
 
-        let release = fetcher.fetch_binary().await?;
+        let release = fetcher.fetch_binary(auth_token).await?;
         release.download(archive.clone()).await?;
         let path = fetcher.extract_binary(archive).await?;
 
@@ -216,10 +218,12 @@ impl Libraries {
         );
 
         let token = auth_token.into();
-        let youtube = self.install_youtube_with_token(token.clone()).await?;
-        let ffmpeg = self.install_ffmpeg_with_token(token).await?;
+        let (youtube, ffmpeg) = tokio::join!(
+            self.install_youtube_with_token(token.clone()),
+            self.install_ffmpeg_with_token(token)
+        );
 
-        Ok(Self::new(youtube, ffmpeg))
+        Ok(Self::new(youtube?, ffmpeg?))
     }
 
     /// Install yt-dlp.
@@ -265,9 +269,10 @@ impl Libraries {
         self.install_ffmpeg_internal(Some(auth_token.into())).await
     }
 
-    async fn install_ffmpeg_internal(&self, _auth_token: Option<String>) -> Result<PathBuf> {
+    async fn install_ffmpeg_internal(&self, auth_token: Option<String>) -> Result<PathBuf> {
         tracing::debug!(
             ffmpeg_path = ?self.ffmpeg,
+            has_token = auth_token.is_some(),
             "📦 Installing ffmpeg binary"
         );
 
@@ -282,7 +287,9 @@ impl Libraries {
         let file_name = fs::try_name(self.ffmpeg.clone())?;
 
         let custom_name = ternary!(file_name == name, None, Some(file_name));
-        installer.install_ffmpeg(custom_name).await
+        installer
+            .install_ffmpeg_from_repo("boul2gom", "ffmpeg-builds", auth_token, custom_name)
+            .await
     }
 }
 

@@ -5,12 +5,13 @@
 //! File content is NOT stored in Redis — only metadata. Files are stored on disk.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use redis::AsyncCommands;
 
 use super::{
     DEFAULT_FILE_TTL, DEFAULT_PLAYLIST_TTL, DEFAULT_VIDEO_TTL, FileBackend, PlaylistBackend, VideoBackend,
-    copy_to_cache, url_hash,
+    cached_copy_path, copy_to_cache, url_hash,
 };
 use crate::cache::playlist::CachedPlaylist;
 use crate::cache::video::{CachedFile, CachedThumbnail, CachedVideo};
@@ -398,8 +399,8 @@ impl FileBackend for RedisFileCache {
 
         if let Some(bytes) = data
             && let Ok(cached) = serde_json::from_slice::<CachedFile>(&bytes)
+            && let Some(path) = cached_copy_path(&self.cache_dir, &cached.relative_path)
         {
-            let path = self.cache_dir.join(&cached.relative_path);
             return Ok(Some((cached, path)));
         }
 
@@ -423,8 +424,8 @@ impl FileBackend for RedisFileCache {
 
         if let Some(bytes) = data
             && let Ok(cached) = serde_json::from_slice::<CachedFile>(&bytes)
+            && let Some(path) = cached_copy_path(&self.cache_dir, &cached.relative_path)
         {
-            let path = self.cache_dir.join(&cached.relative_path);
             return Ok(Some((cached, path)));
         }
 
@@ -467,8 +468,8 @@ impl FileBackend for RedisFileCache {
             if let Some(bytes) = data
                 && let Ok(cached) = serde_json::from_slice::<CachedFile>(&bytes)
                 && cached.matches_preferences(preferences)
+                && let Some(path) = cached_copy_path(&self.cache_dir, &cached.relative_path)
             {
-                let path = self.cache_dir.join(&cached.relative_path);
                 return Ok(Some((cached, path)));
             }
         }
@@ -533,8 +534,9 @@ impl FileBackend for RedisFileCache {
         if let Some(bytes) = data
             && let Ok(cached) = serde_json::from_slice::<CachedFile>(&bytes)
         {
-            let path = self.cache_dir.join(&cached.relative_path);
-            let _ = tokio::fs::remove_file(path).await;
+            if let Some(path) = cached_copy_path(&self.cache_dir, &cached.relative_path) {
+                let _ = tokio::fs::remove_file(path).await;
+            }
 
             // Remove video+format key
             if let Some(ref vid) = cached.video_id
@@ -544,6 +546,16 @@ impl FileBackend for RedisFileCache {
                 conn.del::<_, ()>(&vf_key)
                     .await
                     .map_err(|e| crate::error::Error::redis("del file by video+format", e))?;
+            }
+
+            // Remove video+language key
+            if let Some(ref vid) = cached.video_id
+                && let Some(ref lang) = cached.language_code
+            {
+                let sub_key = format!("{}sub:{}:{}", PREFIX_FILE, vid, lang);
+                conn.del::<_, ()>(&sub_key)
+                    .await
+                    .map_err(|e| crate::error::Error::redis("del file by video+language", e))?;
             }
         }
 
@@ -555,7 +567,12 @@ impl FileBackend for RedisFileCache {
     }
 
     async fn clean(&self) -> Result<()> {
-        // Redis handles TTL expiration natively
+        // Redis forgets expired entries by itself, but not the copies on disk
+        let cache_dir = self.cache_dir.clone();
+        let ttl = Duration::from_secs(self.ttl);
+        tokio::task::spawn_blocking(move || remove_old_copies(&cache_dir, ttl))
+            .await
+            .map_err(|e| crate::error::Error::runtime("clean file copies", e))?;
         Ok(())
     }
 
@@ -572,8 +589,8 @@ impl FileBackend for RedisFileCache {
 
         if let Some(bytes) = data
             && let Ok(cached) = serde_json::from_slice::<CachedThumbnail>(&bytes)
+            && let Some(path) = cached_copy_path(&self.cache_dir, &cached.relative_path)
         {
-            let path = self.cache_dir.join(&cached.relative_path);
             return Ok(Some((cached, path)));
         }
 
@@ -624,11 +641,27 @@ impl FileBackend for RedisFileCache {
 
         if let Some(bytes) = data
             && let Ok(cached) = serde_json::from_slice::<CachedFile>(&bytes)
+            && let Some(path) = cached_copy_path(&self.cache_dir, &cached.relative_path)
         {
-            let path = self.cache_dir.join(&cached.relative_path);
             return Ok(Some((cached, path)));
         }
 
         Ok(None)
+    }
+}
+
+/// Deletes the copies older than `ttl`, whose entries have therefore expired.
+fn remove_old_copies(cache_dir: &Path, ttl: Duration) {
+    let directories = ["files", "thumbnails"].map(|name| std::fs::read_dir(cache_dir.join(name)));
+    for entry in directories.into_iter().flatten().flatten().flatten() {
+        let age = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .map(|time| time.elapsed());
+        if matches!(age, Ok(Ok(age)) if age > ttl)
+            && let Err(e) = std::fs::remove_file(entry.path())
+        {
+            tracing::warn!(path = ?entry.path(), error = %e, "Failed to delete expired file copy");
+        }
     }
 }

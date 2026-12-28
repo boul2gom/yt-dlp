@@ -141,7 +141,11 @@ pub(crate) fn parse_wav(probe: &[u8]) -> Result<ContainerIndex> {
     tracing::debug!("✅ WAV index parsed");
     Ok(ContainerIndex {
         init_end_byte: result.data_offset.saturating_sub(1),
-        inner: Inner::Linear { byte_rate, block_align },
+        inner: Inner::Linear {
+            data_start: result.data_offset,
+            byte_rate,
+            block_align,
+        },
     })
 }
 
@@ -207,7 +211,7 @@ fn scan_wav_chunks(probe: &[u8]) -> Result<WavChunkResult> {
             continue;
         }
 
-        if chunk_id == b"fmt " && chunk_size >= WAV_FMT_MIN_SIZE {
+        if chunk_id == b"fmt " && chunk_size >= WAV_FMT_MIN_SIZE && pos + WAV_FMT_MIN_SIZE <= probe.len() {
             // fmt  layout (at least 16 bytes for PCM; extended formats add more):
             // 2  audio_format (wFormatTag)
             // 2  channels
@@ -239,6 +243,9 @@ fn scan_wav_chunks(probe: &[u8]) -> Result<WavChunkResult> {
 
     if !fmt_found {
         return Err(Error::parse("WAV fmt chunk not found"));
+    }
+    if data_offset == 0 {
+        return Err(Error::index_not_found("WAV data chunk not found in probe"));
     }
     if channels == 0 || sample_rate == 0 {
         return Err(Error::parse("WAV fmt chunk has zero sample parameters"));
@@ -288,7 +295,11 @@ pub(crate) fn parse_aiff(probe: &[u8]) -> Result<ContainerIndex> {
     tracing::debug!("✅ AIFF index parsed");
     Ok(ContainerIndex {
         init_end_byte: result.ssnd_offset.saturating_sub(1),
-        inner: Inner::Linear { byte_rate, block_align },
+        inner: Inner::Linear {
+            data_start: result.ssnd_offset,
+            byte_rate,
+            block_align,
+        },
     })
 }
 
@@ -325,7 +336,7 @@ fn parse_comm_chunk(probe: &[u8], pos: usize, chunk_size: usize, is_aifc: bool) 
     } else {
         AIFF_COMM_MIN_SIZE
     };
-    if chunk_size < min_size {
+    if chunk_size < min_size || pos + min_size > probe.len() {
         return Err(Error::parse("AIFF COMM chunk too small"));
     }
 
@@ -384,7 +395,7 @@ fn scan_aiff_chunks(probe: &[u8], is_aifc: bool) -> Result<AiffChunkResult> {
         if chunk_id == b"COMM" {
             (channels, sample_rate, bits_per_sample) = parse_comm_chunk(probe, pos, chunk_size, is_aifc)?;
             comm_found = true;
-        } else if chunk_id == b"SSND" {
+        } else if chunk_id == b"SSND" && pos + SSND_HEADER_FIELDS as usize <= probe.len() {
             // SSND: 4 byte offset field + 4 byte block size field, then PCM data
             let ssnd_data_offset =
                 u32::from_be_bytes(probe[pos + SSND_OFFSET_FIELD..pos + 4].try_into().unwrap()) as u64;
@@ -397,6 +408,9 @@ fn scan_aiff_chunks(probe: &[u8], is_aifc: bool) -> Result<AiffChunkResult> {
 
     if !comm_found {
         return Err(Error::parse("AIFF COMM chunk not found"));
+    }
+    if ssnd_offset == 0 {
+        return Err(Error::index_not_found("AIFF SSND chunk not found in probe"));
     }
     if channels == 0 {
         return Err(Error::parse("AIFF COMM chunk has zero channels"));

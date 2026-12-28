@@ -115,6 +115,11 @@ fn try_parse_odml_index(probe: &[u8], fps: Option<f64>, total_size: Option<u64>)
     if data.len() < 24 {
         return None;
     }
+    // The other kind is an index of indexes, laid out differently
+    let is_index_of_chunks = data[3] == 1;
+    if !is_index_of_chunks {
+        return None;
+    }
     let entries_in_use = u32::from_le_bytes(data[4..8].try_into().ok()?) as usize;
     // base_offset: absolute file offset to the start of the data referenced by this index.
     let base_offset = u64::from_le_bytes(data[12..20].try_into().ok()?);
@@ -134,7 +139,7 @@ fn try_parse_odml_index(probe: &[u8], fps: Option<f64>, total_size: Option<u64>)
         let size_flags = u32::from_le_bytes(data[off + 4..off + 8].try_into().ok()?);
         let is_delta = (size_flags >> 31) & 1 == 1; // bit 31 = delta frame
         if !is_delta {
-            keyframes.push((frame_index as u64, base_offset + offset32));
+            keyframes.push((frame_index as u64, base_offset.saturating_add(offset32)));
         }
     }
 
@@ -142,7 +147,7 @@ fn try_parse_odml_index(probe: &[u8], fps: Option<f64>, total_size: Option<u64>)
         return None;
     }
 
-    let last_byte = total_size.unwrap_or(base_offset + entries_in_use as u64 * 8);
+    let last_byte = total_size.unwrap_or(base_offset.saturating_add(entries_in_use as u64 * 8));
     let segments = keyframes_to_segments(&keyframes, fps_val, last_byte);
     let init_end_byte = segments.first().map(|s| s.byte_offset.saturating_sub(1)).unwrap_or(0);
     Some(ContainerIndex {
@@ -159,7 +164,7 @@ fn scan_hdrl_for_avih_us_per_frame(probe: &[u8], inner_start: usize, hdrl_end: u
         let sz = u32::from_le_bytes(probe[inner + 4..inner + 8].try_into().ok()?) as usize;
         inner += 8;
         if id == b"avih" && sz >= 8 {
-            let us = u32::from_le_bytes(probe[inner..inner + 4].try_into().ok()?) as u64;
+            let us = u32::from_le_bytes(probe.get(inner..inner + 4)?.try_into().ok()?) as u64;
             if us > 0 {
                 return Some(us);
             }
@@ -178,7 +183,7 @@ fn find_avih_us_per_frame(probe: &[u8]) -> Option<u64> {
         let chunk_size = u32::from_le_bytes(probe[pos + 4..pos + 8].try_into().ok()?) as usize;
         pos += 8;
         if chunk_id == b"LIST" {
-            let list_type = &probe[pos..pos + 4];
+            let list_type = probe.get(pos..pos + 4)?;
             if list_type == b"hdrl"
                 && let Some(us) = scan_hdrl_for_avih_us_per_frame(probe, pos + 4, pos + chunk_size)
             {
@@ -296,7 +301,8 @@ fn resolve_keyframes_and_fps(kf: Idx1Keyframes, fps: Option<f64>) -> Result<Keyf
 /// entries with `AVIIF_KEYFRAME` set.
 fn parse_idx1(idx1: &[u8], fps: Option<f64>, tail_start: u64, probe: &[u8]) -> Result<ContainerIndex> {
     // Locate the movi list start byte in the file to convert idx1 offsets to absolute positions.
-    let movi_start = find_movi_start(probe).unwrap_or(0);
+    let movi_start =
+        find_movi_start(probe).ok_or_else(|| Error::index_not_found("movi list not found in AVI probe"))?;
 
     // Heuristic: check whether idx1 offsets are absolute (>= movi_start)
     // or relative to the movi list. Some muxers write absolute file offsets.
@@ -305,7 +311,7 @@ fn parse_idx1(idx1: &[u8], fps: Option<f64>, tail_start: u64, probe: &[u8]) -> R
     } else {
         0
     };
-    let offsets_are_absolute = movi_start > 0 && first_offset >= movi_start;
+    let offsets_are_absolute = first_offset >= movi_start;
 
     let kf = collect_idx1_keyframes(idx1, movi_start, offsets_are_absolute);
     let resolution = resolve_keyframes_and_fps(kf, fps)?;
@@ -416,7 +422,7 @@ fn find_movi_start(probe: &[u8]) -> Option<u64> {
         let size = u32::from_le_bytes(probe[pos + 4..pos + 8].try_into().ok()?) as usize;
         pos += 8;
         if id == b"LIST" && pos + 4 <= probe.len() && &probe[pos..pos + 4] == b"movi" {
-            return Some(pos as u64 + 4); // first byte after "movi" four-CC
+            return Some(pos as u64); // the offsets of idx1 count from the "movi" four-CC
         }
         pos += size;
     }

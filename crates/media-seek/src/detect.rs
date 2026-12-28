@@ -3,7 +3,7 @@
 use crate::audio::flac::FLAC_MARKER;
 use crate::audio::mp3::ID3V2_MAGIC;
 use crate::audio::ogg::OGG_CAPTURE;
-use crate::audio::pcm::{AIFC_SUBTYPE, AIFF_SUBTYPE, FORM_MAGIC, RIFF_MAGIC, WAV_SUBTYPE};
+use crate::audio::pcm::{AIFC_SUBTYPE, AIFF_SUBTYPE, BW64_MAGIC, FORM_MAGIC, RF64_MAGIC, RIFF_MAGIC, WAV_SUBTYPE};
 use crate::video::avi::AVI_SUBTYPE;
 use crate::video::flv::FLV_MAGIC;
 use crate::video::ts::{TS_PKT_SIZE, TS_SYNC};
@@ -219,12 +219,15 @@ fn detect_mpeg_audio(probe: &[u8]) -> Option<Format> {
 
 /// Detects a RIFF container and discriminates WAV vs AVI via the 4-byte subtype at offset 8.
 fn detect_riff_container(probe: &[u8]) -> Option<Format> {
-    if !probe.starts_with(RIFF_MAGIC) || probe.len() < 12 {
+    if probe.len() < 12 {
         return None;
     }
+    let is_riff = probe.starts_with(RIFF_MAGIC);
+    // Variants of RIFF for files over 4 GB
+    let is_riff64 = probe.starts_with(RF64_MAGIC) || probe.starts_with(BW64_MAGIC);
     match &probe[8..12] {
-        s if s == WAV_SUBTYPE => Some(Format::Wav),
-        s if s == AVI_SUBTYPE => Some(Format::Avi),
+        s if s == WAV_SUBTYPE && (is_riff || is_riff64) => Some(Format::Wav),
+        s if s == AVI_SUBTYPE && is_riff => Some(Format::Avi),
         _ => None,
     }
 }

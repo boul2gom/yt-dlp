@@ -109,7 +109,8 @@ impl Generic {
     ///
     /// **Security note:** Credentials are passed via `--username` and `--password` CLI arguments,
     /// which may be visible in process listings. For sensitive environments, prefer
-    /// [`with_netrc`] or [`with_cookies`] on the `Downloader` instead.
+    /// [`DownloaderBuilder::with_netrc`](crate::client::DownloaderBuilder::with_netrc) or
+    /// [`DownloaderBuilder::with_cookies`](crate::client::DownloaderBuilder::with_cookies) instead.
     ///
     /// # Arguments
     ///

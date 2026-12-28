@@ -103,12 +103,17 @@ impl Format {
             return FormatType::Manifest;
         }
 
-        if self.storyboard_info.fragments.is_some() {
-            return FormatType::Storyboard;
-        }
-
         let audio = self.codec_info.audio_codec.is_some();
         let video = self.codec_info.video_codec.is_some();
+
+        if self.storyboard_info.fragments.is_some() {
+            // A DASH stream is also made of fragments
+            return if audio || video {
+                FormatType::Manifest
+            } else {
+                FormatType::Storyboard
+            };
+        }
 
         match (audio, video) {
             (true, true) => FormatType::AudioVideo,
@@ -324,15 +329,21 @@ impl fmt::Display for StoryboardInfo {
 /// Represents a fragment of a storyboard.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Fragment {
-    /// The URL of the fragment.
+    /// The URL of the fragment. Empty when the site only gives a path relative to the manifest.
+    #[serde(default)]
     pub url: String,
-    /// The duration of the fragment, in seconds.
-    pub duration: OrderedFloat<f64>,
+    /// The duration of the fragment, in seconds. Missing for an initialization fragment.
+    pub duration: Option<OrderedFloat<f64>>,
 }
 
 impl fmt::Display for Fragment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Fragment(url={}, duration={})", self.url, self.duration)
+        write!(
+            f,
+            "Fragment(url={}, duration={:?})",
+            self.url,
+            self.duration.map(|duration| duration.0)
+        )
     }
 }
 
@@ -340,12 +351,12 @@ impl fmt::Display for Fragment {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DownloaderOptions {
     /// The size of the HTTP chunk.
-    pub http_chunk_size: i64,
+    pub http_chunk_size: Option<i64>,
 }
 
 impl fmt::Display for DownloaderOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "DownloaderOptions(chunk_size={})", self.http_chunk_size)
+        write!(f, "DownloaderOptions(chunk_size={:?})", self.http_chunk_size)
     }
 }
 
@@ -398,17 +409,19 @@ impl HttpHeaders {
     /// and any additional headers set.
     pub fn to_header_map(&self) -> reqwest::header::HeaderMap {
         let mut map = HeaderMap::new();
-        if let Ok(hv) = HeaderValue::from_str(&self.user_agent) {
-            map.insert(header::USER_AGENT, hv);
-        }
-        if let Ok(hv) = HeaderValue::from_str(&self.accept) {
-            map.insert(header::ACCEPT, hv);
-        }
-        if let Ok(hv) = HeaderValue::from_str(&self.accept_language) {
-            map.insert(header::ACCEPT_LANGUAGE, hv);
-        }
-        if let Ok(hv) = HeaderValue::from_bytes(self.sec_fetch_mode.as_bytes()) {
-            map.insert("Sec-Fetch-Mode", hv);
+        // An absent field must not override the client's default with an empty header
+        let known = [
+            (header::USER_AGENT, &self.user_agent),
+            (header::ACCEPT, &self.accept),
+            (header::ACCEPT_LANGUAGE, &self.accept_language),
+            (HeaderName::from_static("sec-fetch-mode"), &self.sec_fetch_mode),
+        ];
+        for (name, value) in known {
+            if !value.is_empty()
+                && let Ok(value) = HeaderValue::from_str(value)
+            {
+                map.insert(name, value);
+            }
         }
         for (key, val) in &self.extra {
             if let Ok(name) = HeaderName::try_from(key.as_str())

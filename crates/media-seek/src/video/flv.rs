@@ -43,6 +43,8 @@ const TAG_TYPE_VIDEO: u8 = 9;
 const VIDEO_FRAME_TYPE_KEYFRAME: u8 = 1;
 /// Minimum number of keyframes required for a fallback segment index.
 const MIN_FALLBACK_KEYFRAMES: usize = 2;
+/// Maximum nesting of AMF0 values: a crafted file must not exhaust the stack.
+const MAX_AMF_DEPTH: usize = 32;
 
 /// Parses an FLV stream and returns a `ContainerIndex`.
 ///
@@ -62,7 +64,11 @@ const MIN_FALLBACK_KEYFRAMES: usize = 2;
 /// Scans FLV tags starting at `body_start` and returns the first successfully parsed
 /// `onMetaData` index, or the accumulated video keyframe fallback list when no Script
 /// tag is found.
-fn scan_flv_tags(probe: &[u8], body_start: usize) -> (Option<ContainerIndex>, Vec<(u32, u64)>) {
+fn scan_flv_tags(
+    probe: &[u8],
+    body_start: usize,
+    total_size: Option<u64>,
+) -> (Option<ContainerIndex>, Vec<(u32, u64)>) {
     let mut pos = body_start;
     let mut fallback_keyframes: Vec<(u32, u64)> = Vec::new();
 
@@ -77,7 +83,7 @@ fn scan_flv_tags(probe: &[u8], body_start: usize) -> (Option<ContainerIndex>, Ve
         }
 
         if tag_type == TAG_TYPE_SCRIPT {
-            if let Some(index) = try_parse_script_tag(probe, tag_data_start, tag_end) {
+            if let Some(index) = try_parse_script_tag(&probe[tag_data_start..tag_end], total_size) {
                 return (Some(index), fallback_keyframes);
             }
         } else if tag_type == TAG_TYPE_VIDEO && data_size >= 1 {
@@ -94,7 +100,7 @@ fn scan_flv_tags(probe: &[u8], body_start: usize) -> (Option<ContainerIndex>, Ve
     (None, fallback_keyframes)
 }
 
-pub(crate) fn parse(probe: &[u8]) -> Result<ContainerIndex> {
+pub(crate) fn parse(probe: &[u8], total_size: Option<u64>) -> Result<ContainerIndex> {
     tracing::debug!(probe_len = probe.len(), "⚙️ Parsing FLV stream");
     // FLV header: "FLV" (3) + version (1) + flags (1) + header_size (4) = 9 bytes
     if probe.len() < FLV_HEADER_SIZE || &probe[0..3] != b"FLV" {
@@ -103,13 +109,14 @@ pub(crate) fn parse(probe: &[u8]) -> Result<ContainerIndex> {
     let header_size = u32::from_be_bytes(probe[5..9].try_into().unwrap()) as usize;
     let body_start = header_size + PREV_TAG_SIZE_LEN;
 
-    let (script_index, fallback_keyframes) = scan_flv_tags(probe, body_start);
+    let (script_index, fallback_keyframes) = scan_flv_tags(probe, body_start, total_size);
     if let Some(index) = script_index {
         return Ok(index);
     }
 
     // No usable onMetaData — try the fallback keyframe index.
-    if fallback_keyframes.len() >= MIN_FALLBACK_KEYFRAMES {
+    let is_whole_file = total_size.is_none_or(|total| total <= probe.len() as u64);
+    if is_whole_file && fallback_keyframes.len() >= MIN_FALLBACK_KEYFRAMES {
         tracing::debug!(
             keyframes = fallback_keyframes.len(),
             "⚙️ FLV onMetaData absent, building index from video keyframes"
@@ -146,7 +153,7 @@ fn build_fallback_segments(keyframes: &[(u32, u64)], file_end: u64) -> Vec<Segme
             let (next_ms, next_off) = keyframes[i + 1];
             (next_ms as f64 / 1000.0, next_off)
         } else if i > 0 {
-            let avg_interval = (ts_ms - keyframes[0].0) as f64 / 1000.0 / i as f64;
+            let avg_interval = ts_ms.saturating_sub(keyframes[0].0) as f64 / 1000.0 / i as f64;
             (start_secs + avg_interval, file_end)
         } else {
             (start_secs, file_end)
@@ -165,8 +172,8 @@ fn build_fallback_segments(keyframes: &[(u32, u64)], file_end: u64) -> Vec<Segme
 /// Attempts to parse a Script tag at `[start..end]` in `probe` and returns the resulting index.
 ///
 /// Returns `None` when the tag cannot be parsed as a valid `onMetaData` keyframes table.
-fn try_parse_script_tag(probe: &[u8], start: usize, end: usize) -> Option<ContainerIndex> {
-    let index = parse_script_tag(&probe[start..end]).ok()?;
+fn try_parse_script_tag(data: &[u8], total_size: Option<u64>) -> Option<ContainerIndex> {
+    let index = parse_script_tag(data, total_size).ok()?;
     if let Inner::Segments(ref segs) = index.inner {
         tracing::debug!(keyframes = segs.len(), "✅ FLV index parsed (onMetaData)");
     }
@@ -174,7 +181,7 @@ fn try_parse_script_tag(probe: &[u8], start: usize, end: usize) -> Option<Contai
 }
 
 /// Parses the AMF0 Script tag payload and returns the keyframes `ContainerIndex`.
-fn parse_script_tag(data: &[u8]) -> Result<ContainerIndex> {
+fn parse_script_tag(data: &[u8], total_size: Option<u64>) -> Result<ContainerIndex> {
     // Expect: AMF_STRING "onMetaData" + AMF_ECMA_ARRAY or AMF_OBJECT
     let mut pos = 0usize;
 
@@ -182,7 +189,7 @@ fn parse_script_tag(data: &[u8]) -> Result<ContainerIndex> {
     if data.is_empty() {
         return Err(Error::parse("Script tag empty"));
     }
-    let (_, consumed) = skip_amf_value(data, pos)?;
+    let (_, consumed) = skip_amf_value(data, pos, 0)?;
     pos += consumed;
 
     // Second value: the metadata object/ECMA array
@@ -198,7 +205,6 @@ fn parse_script_tag(data: &[u8]) -> Result<ContainerIndex> {
         let byte_offset = positions[i] as u64;
 
         // For the last keyframe, estimate end_secs from the average interval
-        // and set byte_size to 0 (unknown extent — callers treat 0 as "until EOF")
         let end_secs = if i + 1 < times.len() {
             times[i + 1]
         } else if i > 0 {
@@ -207,11 +213,10 @@ fn parse_script_tag(data: &[u8]) -> Result<ContainerIndex> {
         } else {
             times[i]
         };
-        let byte_size = if i + 1 < positions.len() {
-            (positions[i + 1] as u64).saturating_sub(byte_offset)
-        } else {
-            0
-        };
+        let next_byte = positions
+            .get(i + 1)
+            .map_or(total_size, |&position| Some(position as u64));
+        let byte_size = next_byte.map_or(0, |next_byte| next_byte.saturating_sub(byte_offset));
         segments.push(SegmentEntry {
             start_secs,
             end_secs,
@@ -263,7 +268,7 @@ fn scan_amf_object_for_keyframes(data: &[u8], start: usize) -> Result<KeyframeDa
             times = Some(t);
             positions = Some(fp);
         } else {
-            let Ok((_, consumed)) = skip_amf_value(data, pos) else {
+            let Ok((_, consumed)) = skip_amf_value(data, pos, 0) else {
                 break;
             };
             pos += consumed;
@@ -341,7 +346,7 @@ fn scan_keyframes_object_pairs(data: &[u8], start: usize) -> Result<KeyframesPai
                 filepositions = Some(arr);
             }
             _ => {
-                let Ok((_, consumed)) = skip_amf_value(data, pos) else {
+                let Ok((_, consumed)) = skip_amf_value(data, pos, 0) else {
                     break;
                 };
                 pos += consumed;
@@ -392,7 +397,7 @@ fn read_strict_array(data: &[u8], start: usize) -> Result<(Vec<f64>, usize)> {
     let count = u32::from_be_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
     pos += 4;
 
-    let mut values = Vec::with_capacity(count);
+    let mut values = Vec::new();
     for _ in 0..count {
         if pos + 1 > data.len() {
             break;
@@ -431,7 +436,10 @@ fn skip_amf_prefixed_string(data: &[u8], pos: usize, prefix_len: usize) -> Resul
 /// Returns `Err` only for structurally unrecoverable situations (truncated data).
 /// Unknown type markers return `Err` to signal the caller to stop scanning rather
 /// than propagate a hard failure.
-fn skip_amf_value(data: &[u8], start: usize) -> Result<((), usize)> {
+fn skip_amf_value(data: &[u8], start: usize, depth: usize) -> Result<((), usize)> {
+    if depth > MAX_AMF_DEPTH {
+        return Err(Error::parse("AMF0 values nested too deep"));
+    }
     let mut pos = start;
     if pos >= data.len() {
         return Err(Error::parse("AMF0 value expected but data ended"));
@@ -449,7 +457,7 @@ fn skip_amf_value(data: &[u8], start: usize) -> Result<((), usize)> {
             pos += skip_amf_prefixed_string(data, pos, 2)?;
         }
         AMF_OBJECT => {
-            pos = skip_amf_keyed_body(data, pos);
+            pos = skip_amf_keyed_body(data, pos, depth);
         }
         AMF_NULL | AMF_UNDEFINED => {}
         AMF_REFERENCE => {
@@ -461,7 +469,7 @@ fn skip_amf_value(data: &[u8], start: usize) -> Result<((), usize)> {
                 return Err(Error::parse("ECMA array count truncated"));
             }
             pos += 4; // skip approximate entry count
-            pos = skip_amf_keyed_body(data, pos);
+            pos = skip_amf_keyed_body(data, pos, depth);
         }
         AMF_STRICT_ARRAY => {
             if pos + 4 > data.len() {
@@ -469,7 +477,7 @@ fn skip_amf_value(data: &[u8], start: usize) -> Result<((), usize)> {
             }
             let count = u32::from_be_bytes(data[pos..pos + 4].try_into().unwrap()) as usize;
             pos += 4;
-            pos = skip_amf_strict_array_body(data, pos, count);
+            pos = skip_amf_strict_array_body(data, pos, count, depth);
         }
         AMF_DATE => {
             // 8-byte f64 timestamp + 2-byte timezone offset
@@ -497,7 +505,7 @@ fn skip_amf_value(data: &[u8], start: usize) -> Result<((), usize)> {
 ///
 /// * `data` - The full AMF0 buffer.
 /// * `start` - Byte offset of the first key-length field inside the body.
-fn skip_amf_keyed_body(data: &[u8], start: usize) -> usize {
+fn skip_amf_keyed_body(data: &[u8], start: usize, depth: usize) -> usize {
     let mut pos = start;
     loop {
         if pos + 2 > data.len() {
@@ -510,7 +518,9 @@ fn skip_amf_keyed_body(data: &[u8], start: usize) -> usize {
             break;
         }
         pos += kl;
-        let Ok((_, n)) = skip_amf_value(data, pos) else { break };
+        let Ok((_, n)) = skip_amf_value(data, pos, depth + 1) else {
+            break;
+        };
         pos += n;
     }
     pos
@@ -525,10 +535,12 @@ fn skip_amf_keyed_body(data: &[u8], start: usize) -> usize {
 /// * `data` - The full AMF0 buffer.
 /// * `start` - Byte offset of the first array element.
 /// * `count` - Number of elements to skip.
-fn skip_amf_strict_array_body(data: &[u8], start: usize, count: usize) -> usize {
+fn skip_amf_strict_array_body(data: &[u8], start: usize, count: usize, depth: usize) -> usize {
     let mut pos = start;
     for _ in 0..count {
-        let Ok((_, n)) = skip_amf_value(data, pos) else { break };
+        let Ok((_, n)) = skip_amf_value(data, pos, depth + 1) else {
+            break;
+        };
         pos += n;
     }
     pos

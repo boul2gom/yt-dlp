@@ -48,11 +48,9 @@ fn scan_metadata_blocks(probe: &[u8]) -> Option<FlacMetadata> {
 
         let block_end = pos + block_len;
         if block_end > probe.len() {
-            if is_last {
-                audio_start = block_end as u64;
-            }
-            pos = block_end;
-            continue;
+            // Usually a cover image. What follows it is out of reach: assume that it is the sound
+            audio_start = block_end as u64;
+            break;
         }
 
         match block_type {
@@ -139,6 +137,7 @@ pub(crate) fn parse(probe: &[u8], total_size: Option<u64>) -> Result<ContainerIn
     Ok(ContainerIndex {
         init_end_byte: meta.audio_start.saturating_sub(1),
         inner: Inner::Linear {
+            data_start: meta.audio_start,
             byte_rate,
             block_align: 1,
         },
@@ -205,7 +204,7 @@ fn next_point_bounds(
     if i + 1 < points.len() {
         return Some(NextPointBounds {
             next_sample: points[i + 1].0,
-            next_byte_offset: audio_start + points[i + 1].1,
+            next_byte_offset: audio_start.saturating_add(points[i + 1].1),
         });
     }
     let last_sample = if total_samples > 0 {
@@ -237,7 +236,7 @@ fn build_seektable_segments(
     let mut segments = Vec::with_capacity(points.len());
     for i in 0..points.len() {
         let (sample_num, stream_off, _) = points[i];
-        let byte_offset = audio_start + stream_off;
+        let byte_offset = audio_start.saturating_add(stream_off);
         let start_secs = sample_num as f64 / sample_rate as f64;
 
         let Some(bounds) = next_point_bounds(points, i, total_samples, audio_start, total_size, byte_offset) else {
@@ -246,6 +245,7 @@ fn build_seektable_segments(
             return Ok(ContainerIndex {
                 init_end_byte: audio_start.saturating_sub(1),
                 inner: Inner::Linear {
+                    data_start: audio_start,
                     byte_rate: FALLBACK_BYTE_RATE,
                     block_align: 1,
                 },

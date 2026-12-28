@@ -47,7 +47,6 @@ fn event_is_terminal() {
         download_id: 1,
         url: "https://example.com".to_string(),
         error: "timeout".to_string(),
-        retry_count: 0,
     };
     assert!(failed.is_terminal());
 
@@ -246,7 +245,6 @@ fn event_filter_only_completed() {
         download_id: 1,
         url: "u".to_string(),
         error: "err".to_string(),
-        retry_count: 0,
     };
     assert!(filter.matches(&completed));
     assert!(!filter.matches(&failed));
@@ -259,7 +257,6 @@ fn event_filter_only_failed() {
         download_id: 1,
         url: "u".to_string(),
         error: "err".to_string(),
-        retry_count: 0,
     };
     assert!(filter.matches(&failed));
 }

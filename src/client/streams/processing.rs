@@ -1,10 +1,19 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::Downloader;
 use crate::executor::Executor;
 #[cfg(cache)]
 use crate::metadata::MetadataManager;
 use crate::model::format::Format;
+
+/// Returns the FFmpeg subtitle codec accepted by the container of `output`.
+fn subtitle_codec(output: &Path) -> &'static str {
+    match output.extension().and_then(|e| e.to_str()) {
+        Some("mp4" | "m4v" | "mov") => "mov_text",
+        Some("webm") => "webvtt",
+        _ => "copy",
+    }
+}
 
 impl Downloader {
     /// Embeds subtitle files into a video file using ffmpeg.
@@ -101,7 +110,7 @@ impl Downloader {
             builder = builder.input(subtitle_path.to_string_lossy());
         }
 
-        builder = builder.args(["-map", "0:v", "-map", "0:a"]);
+        builder = builder.args(["-map", "0:v", "-map", "0:a?"]);
 
         // Map subtitle streams
         for i in 0..subtitle_paths.len() {
@@ -124,6 +133,7 @@ impl Downloader {
 
         let args = builder
             .codec_copy()
+            .args(["-c:s", subtitle_codec(&output_path)])
             .overwrite()
             .output(output_path.to_string_lossy())
             .build();
@@ -215,8 +225,7 @@ impl Downloader {
                         self.emit_event(crate::events::DownloadEvent::MetadataApplied {
                             path: path.clone(),
                             metadata_type: crate::events::MetadataType::Ffmpeg,
-                        })
-                        .await;
+                        });
                     }
                 }
 

@@ -4,7 +4,6 @@
 //! have expired and need to be refreshed from yt-dlp.
 
 use reqwest::StatusCode;
-use typed_builder::TypedBuilder;
 
 use crate::error::Error;
 
@@ -147,54 +146,4 @@ pub fn should_refresh_url(error: &Error) -> bool {
     let should_refresh = check_download_error(error).is_expired();
     tracing::debug!(should_refresh = should_refresh, "⚙️ Checked if URL should be refreshed");
     should_refresh
-}
-
-/// Determine if an HTTP error should trigger URL refresh.
-///
-/// # Arguments
-///
-/// * `error` - The reqwest error that occurred
-///
-/// # Returns
-///
-/// Returns `true` if the URL should be refreshed
-pub fn should_refresh_url_from_http_error(error: &reqwest::Error) -> bool {
-    check_error(error).is_expired()
-}
-
-/// Configuration for URL expiry handling.
-#[derive(Debug, Clone, TypedBuilder)]
-pub struct ExpiryConfig {
-    /// Maximum number of refresh attempts before giving up
-    #[builder(default = 2)]
-    pub max_refresh_attempts: usize,
-    /// Whether to automatically refresh URLs when they expire
-    #[builder(default = true)]
-    pub auto_refresh: bool,
-}
-
-impl ExpiryConfig {
-    /// Creates a new expiry configuration.
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl Default for ExpiryConfig {
-    fn default() -> Self {
-        Self {
-            max_refresh_attempts: 2,
-            auto_refresh: true,
-        }
-    }
-}
-
-impl std::fmt::Display for ExpiryConfig {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "ExpiryConfig(max_refresh={}, auto={})",
-            self.max_refresh_attempts, self.auto_refresh
-        )
-    }
 }

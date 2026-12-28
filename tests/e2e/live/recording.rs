@@ -36,40 +36,10 @@ async fn record_live_with_hls_fixture() {
         .execute()
         .await;
 
-    // The HLS recording may partially succeed depending on playlist parsing,
-    // or it may fail due to segment issues. Either way, it should not panic.
-    // If it succeeds, verify the output file exists.
-    if let Ok(recording) = &result {
-        assert!(recording.output_path.exists(), "Recording output file should exist");
-    }
-}
-
-/// Cancel live recording via a custom cancellation token.
-#[tokio::test]
-async fn cancel_live_recording() {
-    let server = helpers::setup_e2e_server().await;
-    let tmp = fixtures::temp_test_dir();
-    let downloader = helpers::build_e2e_downloader(&server.uri(), tmp.path()).await;
-    let video = helpers::load_e2e_live_video(&server.uri());
-
-    let token = tokio_util::sync::CancellationToken::new();
-    let token_clone = token.clone();
-
-    // Cancel after a short delay
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        token_clone.cancel();
-    });
-
-    let result = downloader
-        .record_live(&video, tmp.path().join("canceled_recording.ts"))
-        .with_cancellation_token(token)
-        .execute()
-        .await;
-
-    // The recording should either complete quickly or be canceled.
-    // This is acceptable — we mainly want to ensure no panics.
-    let _ = result;
+    let recording = result.expect("recording failed");
+    assert_eq!(recording.segments_downloaded, 3);
+    let segment = fixtures::load_media_bytes("small.bin");
+    assert!(std::fs::read(&recording.output_path).unwrap() == segment.repeat(3));
 }
 
 /// Live recording with the fallback (FFmpeg) method.
@@ -94,4 +64,66 @@ async fn record_live_fallback_fails_without_ffmpeg() {
         result.is_err(),
         "Fallback (FFmpeg) recording should fail without ffmpeg"
     );
+}
+
+/// Runs the fallback recorder with a shell script standing in for FFmpeg.
+#[cfg(unix)]
+async fn record_with_fake_ffmpeg(
+    script: &str,
+    token: tokio_util::sync::CancellationToken,
+) -> yt_dlp::error::Result<yt_dlp::live::RecordingResult> {
+    let tmp = fixtures::temp_test_dir();
+    let libraries = yt_dlp::client::deps::Libraries::new(
+        "/tmp/fake-yt-dlp".into(),
+        crate::common::binaries::script(tmp.path(), "ffmpeg", script),
+    );
+    let downloader = yt_dlp::Downloader::builder(libraries, tmp.path()).build().await?;
+    let video = helpers::load_e2e_live_video("http://127.0.0.1:1");
+
+    let recording = downloader
+        .record_live(&video, tmp.path().join("fallback.ts"))
+        .with_method(yt_dlp::events::RecordingMethod::Fallback)
+        .with_max_duration(Duration::from_millis(1500))
+        .with_cancellation_token(token);
+    tokio::time::timeout(Duration::from_secs(5), recording.execute())
+        .await
+        .expect("the recording must end")
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fallback_reports_the_ffmpeg_error() {
+    let script = "echo 'Server returned 403 Forbidden' >&2; exit 1";
+
+    let error = record_with_fake_ffmpeg(script, Default::default()).await.unwrap_err();
+
+    assert!(error.to_string().contains("403 Forbidden"), "{error}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn fallback_keeps_the_fraction_of_the_duration_and_sends_the_headers() {
+    // Fails unless both options are given
+    let script = r#"case "$*" in *-headers*user-agent*-t\ 1.500*) exit 0;; esac; echo "$*" >&2; exit 1"#;
+
+    record_with_fake_ffmpeg(script, Default::default())
+        .await
+        .expect("wrong options");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_the_fallback_lets_ffmpeg_finish_its_file() {
+    let token = tokio_util::sync::CancellationToken::new();
+    let canceller = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        canceller.cancel();
+    });
+    // Like FFmpeg, ends on `q` and then completes the output, its last argument
+    let script = r#"for last; do :; done; head -c 1 > /dev/null; echo done > "$last""#;
+
+    let recording = record_with_fake_ffmpeg(script, token).await.expect("recording failed");
+
+    assert_eq!(recording.total_bytes, 5);
 }

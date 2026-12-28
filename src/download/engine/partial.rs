@@ -67,7 +67,8 @@ impl PartialRange {
     pub fn time_range(start: f64, end: f64) -> Result<Self> {
         tracing::debug!(start = start, end = end, "⚙️ Creating time range for partial download");
 
-        if start < 0.0 || start >= end {
+        // Written so that NaN is refused
+        if !(start >= 0.0 && start < end && end.is_finite()) {
             return Err(Error::invalid_partial_range(format!(
                 "start={start} must be non-negative and less than end={end}"
             )));

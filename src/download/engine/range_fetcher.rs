@@ -4,21 +4,22 @@
 //! byte-range fetches needed by `media_seek::parse()` to resolve container seek indices
 //! that lie beyond the initial probe window.
 
-use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use reqwest::header::HeaderMap;
+use reqwest::StatusCode;
+use reqwest::header::{CONTENT_RANGE, HeaderMap, RANGE};
 
-/// Maximum response size for a range fetch (16 MB).
-const MAX_RANGE_RESPONSE: usize = 16 * 1024 * 1024;
-/// Timeout for a single range fetch request.
+use crate::error::{Error, Result};
+
+/// Maximum number of bytes accepted for a single range response (16 MB).
+const MAX_RANGE_RESPONSE: u64 = 16 * 1024 * 1024;
+
+/// Timeout for individual range requests.
 const RANGE_FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// HTTP `RangeFetcher` backed by a shared `reqwest::Client`.
-///
-/// Forwards `Range: bytes=start-end` requests to the target URL, passing any
-/// format-specific HTTP headers (e.g. signed cookies required by YouTube CDNs).
+/// Fetches byte ranges over HTTP for `media_seek`.
+#[derive(Debug, Clone)]
 pub struct HttpRangeFetcher {
     client: Arc<reqwest::Client>,
     url: String,
@@ -26,17 +27,13 @@ pub struct HttpRangeFetcher {
 }
 
 impl HttpRangeFetcher {
-    /// Creates a new fetcher targeting `url` with the given extra `headers`.
+    /// Creates a new range fetcher.
     ///
     /// # Arguments
     ///
-    /// * `client` - Shared reqwest HTTP client
-    /// * `url` - Target URL to fetch byte ranges from
-    /// * `headers` - Extra HTTP headers (e.g. cookies for authenticated CDNs)
-    ///
-    /// # Returns
-    ///
-    /// A new `HttpRangeFetcher` ready to serve range requests.
+    /// * `client` - Shared HTTP client.
+    /// * `url` - Target URL.
+    /// * `headers` - Headers sent with each request.
     pub fn new(client: Arc<reqwest::Client>, url: impl Into<String>, headers: HeaderMap) -> Self {
         Self {
             client,
@@ -44,32 +41,63 @@ impl HttpRangeFetcher {
             headers,
         }
     }
+
+    /// Fetches the inclusive range `[start, end]`, which the end of the file may shorten.
+    ///
+    /// # Returns
+    ///
+    /// The bytes and the total size of the file, when the server tells it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the request fails, or if the server ignores the range or sends more
+    /// than asked.
+    pub async fn fetch_with_total(&self, start: u64, end: u64) -> Result<(Vec<u8>, Option<u64>)> {
+        let expected = end.saturating_sub(start).saturating_add(1);
+        if expected > MAX_RANGE_RESPONSE {
+            return Err(Error::invalid_partial_range(format!(
+                "{expected} bytes in a single request"
+            )));
+        }
+
+        let mut response = self
+            .client
+            .get(&self.url)
+            .headers(self.headers.clone())
+            .header(RANGE, format!("bytes={start}-{end}"))
+            .timeout(RANGE_FETCH_TIMEOUT)
+            .send()
+            .await?
+            .error_for_status()?;
+        if response.status() != StatusCode::PARTIAL_CONTENT {
+            return Err(Error::UnexpectedStatus {
+                status: response.status().as_u16(),
+                url: self.url.clone(),
+            });
+        }
+
+        let total = response
+            .headers()
+            .get(CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok()?.rsplit('/').next()?.parse().ok());
+
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if (bytes.len() + chunk.len()) as u64 > expected {
+                return Err(Error::invalid_partial_range(format!(
+                    "more than {expected} bytes received"
+                )));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok((bytes, total))
+    }
 }
 
 impl media_seek::RangeFetcher for HttpRangeFetcher {
-    type Error = reqwest::Error;
+    type Error = Error;
 
-    fn fetch(&self, start: u64, end: u64) -> impl Future<Output = std::result::Result<Vec<u8>, reqwest::Error>> + Send {
-        let client = Arc::clone(&self.client);
-        let url = self.url.clone();
-        let headers = self.headers.clone();
-        async move {
-            let response = client
-                .get(&url)
-                .headers(headers)
-                .header("Range", format!("bytes={}-{}", start, end))
-                .timeout(RANGE_FETCH_TIMEOUT)
-                .send()
-                .await?
-                .error_for_status()?;
-
-            // Limit response body to prevent OOM on malicious servers
-            let content_length = response.content_length().unwrap_or(0);
-            if content_length > MAX_RANGE_RESPONSE as u64 {
-                return Ok(Vec::new());
-            }
-
-            response.bytes().await.map(|b| b.to_vec())
-        }
+    async fn fetch(&self, start: u64, end: u64) -> Result<Vec<u8>> {
+        self.fetch_with_total(start, end).await.map(|(bytes, _)| bytes)
     }
 }

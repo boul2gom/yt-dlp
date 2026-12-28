@@ -13,9 +13,6 @@ use crate::client::{Downloader, Libraries};
 use crate::download::config::speed_profile::SpeedProfile;
 use crate::download::manager::{DownloadManager, ManagerConfig};
 use crate::error::{Error, Result};
-use crate::extractor::ExtractorConfig;
-#[cfg(cache)]
-use crate::utils::fs;
 
 /// Builder for creating Downloader instances with a fluent API.
 ///
@@ -91,11 +88,7 @@ impl DownloaderBuilder {
     ///
     /// * `args` - The arguments to pass to yt-dlp
     pub fn with_args(mut self, args: Vec<String>) -> Self {
-        tracing::debug!(
-            args = ?args,
-            arg_count = args.len(),
-            "🔧 Setting custom yt-dlp arguments"
-        );
+        tracing::debug!(arg_count = args.len(), "🔧 Setting custom yt-dlp arguments");
 
         self.args = args;
         self
@@ -268,7 +261,6 @@ impl DownloaderBuilder {
             max_concurrent = profile.max_concurrent_downloads(),
             segment_size = profile.segment_size(),
             parallel_segments = profile.parallel_segments(),
-            max_buffer_size = profile.max_buffer_size(),
             "🔧 Setting speed profile"
         );
 
@@ -276,7 +268,6 @@ impl DownloaderBuilder {
             config.max_concurrent_downloads = profile.max_concurrent_downloads();
             config.segment_size = profile.segment_size();
             config.parallel_segments = profile.parallel_segments();
-            config.max_buffer_size = profile.max_buffer_size();
             config.speed_profile = profile;
         } else {
             self.download_manager_config = Some(ManagerConfig::from_speed_profile(profile));
@@ -354,64 +345,40 @@ impl DownloaderBuilder {
         let event_bus = crate::events::EventBus::with_default_capacity();
 
         // Create download manager with proxy configuration and event bus
-        let download_manager = if let Some(mut config) = self.download_manager_config {
-            config.proxy = self.proxy.clone();
-            Arc::new(DownloadManager::with_config_and_event_bus(
-                config,
-                Some(event_bus.clone()),
-            ))
-        } else {
-            let config = ManagerConfig {
-                proxy: self.proxy.clone(),
-                ..Default::default()
-            };
-            Arc::new(DownloadManager::with_config_and_event_bus(
-                config,
-                Some(event_bus.clone()),
-            ))
-        };
+        let mut manager_config = self.download_manager_config.unwrap_or_default();
+        manager_config.proxy = self.proxy.clone();
+        manager_config.user_agent = manager_config.user_agent.or_else(|| self.user_agent.clone());
+        let cancellation_token = tokio_util::sync::CancellationToken::new();
+        let download_manager = Arc::new(
+            DownloadManager::with_config_and_event_bus(manager_config, Some(event_bus.clone()))
+                .with_cancellation_token(&cancellation_token),
+        );
 
-        // Create extractors (must be mut so proxy and cookie args can be pushed)
-        let mut youtube_extractor = crate::extractor::Youtube::new(self.libraries.youtube.clone());
-        let mut generic_extractor = crate::extractor::Generic::new(self.libraries.youtube.clone());
+        let youtube_extractor = crate::extractor::Youtube::new(self.libraries.youtube.clone());
+        let generic_extractor = crate::extractor::Generic::new(self.libraries.youtube.clone());
 
-        // Propagate proxy configuration to both extractors and raw args
-        let mut args = self.args;
+        // Proxy and authentication options for yt-dlp
+        let mut connection_args = Vec::new();
         if let Some(ref proxy) = self.proxy {
             tracing::debug!(proxy_type = ?proxy.proxy_type(), "🔧 Passing proxy to extractors");
-            let proxy_arg = proxy.to_ytdlp_arg();
-            args.push("--proxy".to_string());
-            args.push(proxy_arg.clone());
-            youtube_extractor
-                .with_arg("--proxy".to_string())
-                .with_arg(proxy_arg.clone());
-            generic_extractor.with_arg("--proxy".to_string()).with_arg(proxy_arg);
+            connection_args.push("--proxy".to_string());
+            connection_args.push(proxy.to_ytdlp_arg());
         }
-
-        // Propagate cookie configuration to both extractors and raw args
         if let Some(ref path) = self.cookies {
-            youtube_extractor.with_cookies(path);
-            generic_extractor.with_cookies(path);
-            args.push(format!("--cookies={}", path.display()));
+            connection_args.push(format!("--cookies={}", path.display()));
         }
         if let Some(ref browser) = self.cookies_from_browser {
-            youtube_extractor.with_cookies_from_browser(browser);
-            generic_extractor.with_cookies_from_browser(browser);
-            args.push(format!("--cookies-from-browser={}", browser));
+            connection_args.push(format!("--cookies-from-browser={}", browser));
         }
         if self.use_netrc {
-            youtube_extractor.with_netrc();
-            generic_extractor.with_netrc();
-            args.push("--netrc".to_string());
+            connection_args.push("--netrc".to_string());
         }
+        let mut args = self.args;
+        args.extend(connection_args.iter().cloned());
 
         // Create cache layer if configured
         #[cfg(cache)]
         let cache = if let Some(config) = self.cache_config {
-            // Ensure cache directory exists
-            if !config.cache_dir.exists() {
-                fs::create_dir(&config.cache_dir).await?;
-            }
             Some(Arc::new(CacheLayer::from_config(&config).await?))
         } else {
             None
@@ -420,9 +387,26 @@ impl DownloaderBuilder {
         #[cfg(feature = "statistics")]
         let statistics = Arc::new(crate::stats::StatisticsTracker::new(&event_bus));
 
-        Ok(Downloader {
+        #[cfg(feature = "hooks")]
+        let hook_registry = crate::events::HookRegistry::new();
+        #[cfg(feature = "hooks")]
+        tokio::spawn(crate::events::delivery::forward_to_hooks(
+            event_bus.subscribe(),
+            hook_registry.clone(),
+        ));
+
+        #[cfg(feature = "webhooks")]
+        let webhook_delivery = crate::events::WebhookDelivery::new();
+        #[cfg(feature = "webhooks")]
+        tokio::spawn(crate::events::delivery::forward_to_webhooks(
+            event_bus.subscribe(),
+            webhook_delivery.clone(),
+        ));
+
+        let mut downloader = Downloader {
             youtube_extractor,
             generic_extractor,
+            connection_args,
             libraries: self.libraries,
             output_dir: self.output_dir,
             args,
@@ -432,15 +416,18 @@ impl DownloaderBuilder {
             #[cfg(cache)]
             cache,
             download_manager,
-            cancellation_token: tokio_util::sync::CancellationToken::new(),
+            cancellation_token,
             event_bus,
             #[cfg(feature = "hooks")]
-            hook_registry: Some(crate::events::HookRegistry::new()),
+            hook_registry: Some(hook_registry),
             #[cfg(feature = "webhooks")]
-            webhook_delivery: Some(crate::events::WebhookDelivery::new()),
+            webhook_delivery: Some(webhook_delivery),
             #[cfg(feature = "statistics")]
             statistics,
-        })
+        };
+        downloader.sync_extractors();
+
+        Ok(downloader)
     }
 }
 

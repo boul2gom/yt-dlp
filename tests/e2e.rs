@@ -2,6 +2,9 @@ mod common {
     #![allow(dead_code)]
     #[path = "../common/assertions.rs"]
     pub mod assertions;
+    #[cfg(unix)]
+    #[path = "../common/binaries.rs"]
+    pub mod binaries;
     #[path = "../common/downloader.rs"]
     pub mod downloader;
     #[path = "../common/fixtures.rs"]
@@ -42,6 +45,9 @@ mod pipeline_fluent;
 mod playlist;
 #[path = "e2e/subtitle.rs"]
 mod subtitle;
+
+#[path = "e2e/media.rs"]
+mod media;
 
 #[path = "e2e/media-seek/mod.rs"]
 mod media_seek;

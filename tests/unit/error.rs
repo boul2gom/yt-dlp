@@ -127,12 +127,6 @@ fn error_subtitle_not_available_display() {
 }
 
 #[test]
-fn error_url_expired_display() {
-    let err = Error::UrlExpired;
-    assert_eq!(format!("{}", err), "URL expired");
-}
-
-#[test]
 fn error_path_validation_display() {
     let err = Error::PathValidation {
         path: PathBuf::from("../../../etc/passwd"),
@@ -251,13 +245,6 @@ fn error_unknown_display() {
 }
 
 // ============================== Error Debug ==============================
-
-#[test]
-fn error_debug() {
-    let err = Error::UrlExpired;
-    let debug = format!("{:?}", err);
-    assert!(debug.contains("UrlExpired"));
-}
 
 // ============================== Error constructors ==============================
 

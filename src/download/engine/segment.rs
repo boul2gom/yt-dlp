@@ -25,11 +25,6 @@ pub struct SegmentContext {
     /// For regular full-file downloads this is `0`. For range downloads it equals `byte_start`
     /// so that segment data is always written from offset 0 in the destination file.
     pub file_offset_base: u64,
-    /// Whether this download is resuming a partial file.
-    ///
-    /// When `false`, `is_segment_downloaded` checks are skipped — the file is freshly
-    /// created and cannot have any pre-existing segment data.
-    pub is_resuming: bool,
 }
 
 impl std::fmt::Debug for SegmentContext {
@@ -78,7 +73,6 @@ impl SegmentContext {
             progress_callback,
             total_bytes,
             file_offset_base: 0,
-            is_resuming: false,
         }
     }
 

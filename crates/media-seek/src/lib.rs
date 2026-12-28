@@ -104,7 +104,7 @@ pub async fn parse<F: RangeFetcher>(probe: &[u8], total_size: Option<u64>, fetch
         detect::Format::Wav => audio::pcm::parse_wav(probe),
         detect::Format::Aiff => audio::pcm::parse_aiff(probe),
         detect::Format::Adts => audio::adts::parse(probe),
-        detect::Format::Flv => video::flv::parse(probe),
+        detect::Format::Flv => video::flv::parse(probe, total_size),
         detect::Format::Avi => video::avi::parse(probe, total_size, fetcher).await,
         detect::Format::Ts => video::ts::parse(probe, total_size, fetcher).await,
     };

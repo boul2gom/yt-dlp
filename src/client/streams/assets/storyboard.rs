@@ -1,10 +1,15 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use futures_util::future::try_join_all;
+
+use crate::download::manager::EnqueueOptions;
 use crate::error::Error;
 use crate::model::Video;
 use crate::model::format::{Format, FormatType};
 use crate::model::selector::StoryboardQuality;
-use crate::{DownloadStatus, Downloader};
+use crate::utils::validation::sanitize_filename;
+use crate::{DownloadPriority, Downloader};
 
 impl Downloader {
     /// Downloads all MHTML fragments of a storyboard format.
@@ -15,7 +20,7 @@ impl Downloader {
     ///
     /// # Arguments
     ///
-    /// * `format` - A storyboard `Format` obtained via [`VideoSelection::best_storyboard_format`].
+    /// * `format` - A storyboard `Format` obtained via [`VideoSelection::best_storyboard_format`](crate::VideoSelection::best_storyboard_format).
     /// * `output_dir` - Directory where fragment files will be written.
     ///
     /// # Returns
@@ -41,77 +46,55 @@ impl Downloader {
             });
         }
 
+        self.download_fragments(format, output_dir, DownloadPriority::Normal, None)
+            .await
+    }
+
+    /// Downloads the fragments of a storyboard. The first failure cancels the others.
+    pub(crate) async fn download_fragments(
+        &self,
+        format: &Format,
+        output_dir: &Path,
+        priority: DownloadPriority,
+        on_progress: Option<Box<dyn Fn(f64) + Send + Sync>>,
+    ) -> crate::error::Result<Vec<PathBuf>> {
         let fragments = format.storyboard_info.fragments.as_deref().unwrap_or_default();
 
-        // Use video_id when available (set by the library), fall back to format_id
-        let prefix = format.video_id.as_deref().unwrap_or(format.format_id.as_str());
-
+        // Both IDs come from the site: they must not lead out of the directory
+        let video_id = sanitize_filename(format.video_id.as_deref().unwrap_or(&format.format_id));
+        let format_id = sanitize_filename(&format.format_id);
         tracing::debug!(
-            video_id = prefix,
-            format_id = %format.format_id,
-            fragment_count = fragments.len(),
-            resolution = ?format.video_resolution.resolution,
+            video_id,
+            format_id,
+            count = fragments.len(),
             "🖼️ Downloading storyboard fragments"
         );
 
-        let mut paths = Vec::with_capacity(fragments.len());
-        let mut download_ids = Vec::with_capacity(fragments.len());
-
-        for (index, fragment) in fragments.iter().enumerate() {
-            let filename = format!("{}_sb_{}_{:04}.mhtml", prefix, format.format_id, index);
-            let output_path = output_dir.join(&filename);
-
-            tracing::debug!(
-                index = index,
-                url = %fragment.url,
-                path = ?output_path,
-                "🖼️ Enqueuing storyboard fragment for download"
-            );
-
-            let id = self
-                .download_manager
-                .enqueue(
-                    &fragment.url,
-                    output_path.clone(),
-                    Some(crate::download::DownloadPriority::Normal),
-                )
-                .await;
-
-            paths.push(output_path);
-            download_ids.push(id);
-        }
-
-        for id in download_ids {
-            match self.wait_for_download(id).await {
-                Some(DownloadStatus::Completed) => continue,
-                Some(DownloadStatus::Failed { reason }) => {
-                    return Err(crate::error::Error::download_failed(
-                        id,
-                        format!("Storyboard fragment download failed: {}", reason),
-                    ));
+        let finished = AtomicUsize::new(0);
+        let on_progress = &on_progress;
+        let finished = &finished;
+        let downloads = fragments.iter().enumerate().map(|(index, fragment)| {
+            let path = output_dir.join(format!("{video_id}_sb_{format_id}_{index:04}.mhtml"));
+            let request = EnqueueOptions {
+                priority,
+                http_headers: Some(format.download_info.http_headers.clone()),
+                ..EnqueueOptions::default()
+            };
+            async move {
+                self.transfer(&fragment.url, &path, request).await?;
+                let done = finished.fetch_add(1, Ordering::Relaxed) + 1;
+                if let Some(callback) = on_progress {
+                    callback(done as f64 / fragments.len() as f64);
                 }
-                Some(DownloadStatus::Canceled) => {
-                    return Err(crate::error::Error::DownloadCancelled { download_id: id });
-                }
-                _ => {
-                    return Err(crate::error::Error::download_failed(id, "Unexpected download status"));
-                }
+                Ok(path)
             }
-        }
-
-        tracing::info!(
-            video_id = prefix,
-            format_id = %format.format_id,
-            downloaded = paths.len(),
-            "✅ Storyboard fragments downloaded"
-        );
-
-        Ok(paths)
+        });
+        try_join_all(downloads).await
     }
 
     /// Downloads the storyboard of the requested quality for a video.
     ///
-    /// Selects the best or worst storyboard format via [`VideoSelection`] and delegates
+    /// Selects the best or worst storyboard format via [`VideoSelection`](crate::VideoSelection) and delegates
     /// to [`Downloader::download_storyboard_format`].
     ///
     /// # Arguments

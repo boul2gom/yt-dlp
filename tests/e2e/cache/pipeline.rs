@@ -2,7 +2,7 @@ use yt_dlp::DownloadStatus;
 #[cfg(feature = "cache-json")]
 use yt_dlp::cache::PersistentBackendKind;
 
-use crate::common::assertions::assert_file_exists;
+use crate::common::assertions::assert_same_as_fixture;
 use crate::common::fixtures;
 use crate::helpers;
 
@@ -59,7 +59,7 @@ async fn repeated_manager_download_with_cache() {
         "First download should complete, got {:?}",
         status1
     );
-    assert_file_exists(&output1);
+    assert_same_as_fixture(&output1, "small.bin");
 
     // Second download of the same URL
     let output2 = tmp.path().join("second.bin");
@@ -70,7 +70,7 @@ async fn repeated_manager_download_with_cache() {
         "Second download should complete, got {:?}",
         status2
     );
-    assert_file_exists(&output2);
+    assert_same_as_fixture(&output2, "small.bin");
 }
 
 /// Cache integration with direct manager downloads.
@@ -103,5 +103,5 @@ async fn manager_download_works_with_cache_enabled() {
         status
     );
 
-    assert_file_exists(&output);
+    assert_same_as_fixture(&output, "small.bin");
 }

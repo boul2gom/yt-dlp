@@ -130,10 +130,7 @@ impl PlaylistCache {
         if let Some(playlist) = self.persistent.get(url).await? {
             tracing::debug!(url = url, "✅ Playlist cache hit (L2 persistent)");
 
-            // Backfill L1
-            #[cfg(feature = "cache-memory")]
-            let _ = self.memory.put(url.to_string(), playlist.clone()).await;
-
+            // Not copied to L1, where its lifetime would start again
             return Ok(Some(playlist));
         }
 

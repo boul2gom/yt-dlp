@@ -290,3 +290,24 @@ async fn convert_unsupported_format_returns_error() {
     let result = convert_subtitle(&input, &output, Extension::Srt).await;
     assert!(result.is_err());
 }
+
+#[tokio::test]
+async fn convert_vtt_handles_every_kind_of_block() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("in.vtt");
+    let output = dir.path().join("out.srt");
+    let vtt = "\u{feff}WEBVTT - title\nKind: captions\n\n\
+        STYLE\n::cue { color: red }\n\n\
+        NOTE a comment\nover two lines\n\n\
+        00:01.000 --> 00:02.500 align:start position:0%\nNOTE is a word\n<c>plain</c> <i>kept</i> &lt;3 &amp; more\n\n\
+        cue-id\r\n100:00:03.000 --> 100:00:04.000\r\n<v Bob>Hi<00:00:03.500><c.red> there</c></v>\r\n\r\n\
+        00:05.000 --> 00:06.000\n \n";
+    std::fs::write(&input, vtt).unwrap();
+
+    assert!(validate_subtitle(&input).await.unwrap().is_valid);
+    convert_subtitle(&input, &output, Extension::Srt).await.unwrap();
+
+    let expected = "1\n00:00:01,000 --> 00:00:02,500\nNOTE is a word\nplain <i>kept</i> <3 & more\n\n\
+        2\n100:00:03,000 --> 100:00:04,000\nHi there\n\n";
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), expected);
+}

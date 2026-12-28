@@ -1,11 +1,12 @@
 use std::path::PathBuf;
 
-use crate::Downloader;
+use super::pipeline::mux::{MuxRequest, select_streams};
 use crate::client::streams::selection::VideoSelection;
 use crate::error::{Error, Result};
 use crate::model::Video;
 use crate::model::format::FormatType;
 use crate::model::selector::{AudioCodecPreference, AudioQuality, VideoCodecPreference, VideoQuality};
+use crate::{DownloadPriority, Downloader};
 
 impl Downloader {
     /// Downloads a video (video + audio combined) with the specified quality preferences.
@@ -90,112 +91,24 @@ impl Downloader {
         audio_quality: AudioQuality,
         audio_codec: AudioCodecPreference,
     ) -> Result<PathBuf> {
-        self.download_video_with_quality_to_path_inner(
-            video,
-            output,
-            video_quality,
-            video_codec,
-            audio_quality,
-            audio_codec,
-        )
-        .await
-    }
-
-    /// Internal implementation for download_video_with_quality_to_path.
-    /// Separated to allow retry on 403 wrapping without duplicating the complex body.
-    async fn download_video_with_quality_to_path_inner(
-        &self,
-        video: &Video,
-        output: impl Into<PathBuf>,
-        video_quality: VideoQuality,
-        video_codec: VideoCodecPreference,
-        audio_quality: AudioQuality,
-        audio_codec: AudioCodecPreference,
-    ) -> Result<PathBuf> {
-        tracing::debug!(
-            video_id = video.id,
-            video_title = video.title,
-            video_quality = ?video_quality,
-            video_codec = ?video_codec,
-            audio_quality = ?audio_quality,
-            audio_codec = ?audio_codec,
-            "🧩 Selecting formats based on quality preferences"
-        );
-
-        // Select video format based on quality and codec preferences
-        let video_format = video
-            .select_video_format(video_quality, video_codec.clone())
-            .ok_or_else(|| Error::FormatNotAvailable {
-                video_id: video.id.clone(),
-                format_type: FormatType::Video,
-                available_formats: video.formats.iter().map(|f| f.format_id.clone()).collect(),
-            })?;
-
-        tracing::debug!(
-            video_id = video.id,
-            format_id = video_format.format_id,
-            width = ?video_format.video_resolution.width,
-            height = ?video_format.video_resolution.height,
-            codec = ?video_format.codec_info.video_codec,
-            "🧩 Selected video format"
-        );
-
         let output_path: PathBuf = output.into();
+        let (video_format, audio_format) = select_streams(
+            video,
+            &output_path,
+            (video_quality, video_codec),
+            (audio_quality, audio_codec),
+        )?;
 
-        // When no explicit codec preference, prefer a codec that is natively compatible
-        // with the output container to avoid re-encoding during muxing.
-        // For example, AAC audio can be stream-copied into MP4 without re-encoding,
-        // while Opus requires an expensive software transcode to AAC (~50x real-time).
-        let preferred_audio_codec = if audio_codec == AudioCodecPreference::Any {
-            let ext = output_path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_lowercase();
-            match ext.as_str() {
-                "mp4" | "m4a" | "mov" => Some(AudioCodecPreference::AAC),
-                "webm" => Some(AudioCodecPreference::Opus),
-                _ => None,
-            }
-        } else {
-            None
+        let request = MuxRequest {
+            video: Some(video),
+            video_format,
+            audio_format,
+            clip: None,
+            priority: DownloadPriority::Normal,
+            on_progress: None,
         };
-
-        // Select audio format: try the container-compatible codec first, fall back to any
-        let audio_format = if let Some(pref) = preferred_audio_codec {
-            tracing::debug!(
-                video_id = video.id,
-                preferred_codec = ?pref,
-                output_ext = ?output_path.extension(),
-                "🧩 Trying container-compatible audio codec to avoid re-encoding"
-            );
-            video.select_audio_format(audio_quality, pref).or_else(|| {
-                tracing::debug!(
-                    video_id = video.id,
-                    "🧩 Container-compatible audio not available, falling back to any codec"
-                );
-                video.select_audio_format(audio_quality, AudioCodecPreference::Any)
-            })
-        } else {
-            video.select_audio_format(audio_quality, audio_codec)
-        }
-        .ok_or_else(|| Error::FormatNotAvailable {
-            video_id: video.id.clone(),
-            format_type: FormatType::Audio,
-            available_formats: video.formats.iter().map(|f| f.format_id.clone()).collect(),
-        })?;
-
-        tracing::debug!(
-            video_id = video.id,
-            format_id = audio_format.format_id,
-            bitrate = ?audio_format.rates_info.audio_rate,
-            codec = ?audio_format.codec_info.audio_codec,
-            "🧩 Selected audio format"
-        );
-
-        // Download and combine formats, embedding metadata in a single ffmpeg pass
-        self.download_and_combine_with_meta(video, video_format, audio_format, &output_path)
-            .await
+        self.download_and_mux(request, &output_path).await?;
+        Ok(output_path)
     }
 
     /// Downloads a video stream (video-only) with the specified quality preferences.

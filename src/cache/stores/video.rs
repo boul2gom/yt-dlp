@@ -272,10 +272,7 @@ impl VideoCache {
         if let Some(video) = self.persistent.get(url).await? {
             tracing::debug!(url = url, "✅ Video cache hit (L2 persistent)");
 
-            // Backfill L1
-            #[cfg(feature = "cache-memory")]
-            let _ = self.memory.put(url.to_string(), video.clone()).await;
-
+            // Not copied to L1, where its lifetime would start again
             return Ok(Some(video));
         }
 

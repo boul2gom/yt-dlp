@@ -113,42 +113,44 @@ async fn cancel_emits_event() {
         )
     });
 
-    // The download might also show up as Failed if it was already in progress.
-    // Either Canceled or Failed (with cancellation) is acceptable.
-    let has_failed_event = events.iter().any(|e| {
-        matches!(
-            e.as_ref(),
-            yt_dlp::events::DownloadEvent::DownloadFailed { download_id, .. } if *download_id == id
-        )
-    });
-
     assert!(
-        has_canceled_event || has_failed_event,
-        "Should have a Canceled or Failed event for download {}, events: {:?}",
+        has_canceled_event,
+        "Should have a Canceled event for download {}, events: {:?}",
         id,
         events.iter().map(|e| e.event_type()).collect::<Vec<_>>()
     );
 }
 
-/// Downloads that haven't started yet can be canceled.
+/// A download that is canceled before it starts never touches the disk.
 #[tokio::test]
 async fn cancel_queued_download() {
     let server = helpers::setup_e2e_server().await;
+    helpers::mount_delayed_route(&server, "/busy", Duration::from_secs(5)).await;
     let tmp = fixtures::temp_test_dir();
     let downloader = helpers::build_e2e_downloader(&server.uri(), tmp.path()).await;
 
-    // Enqueue but try to cancel immediately
-    let url = format!("{}/media/small.bin", server.uri());
+    // Occupies every slot, more than the most generous profile has
+    for i in 0..10 {
+        let busy = tmp.path().join(format!("busy_{i}.bin"));
+        downloader
+            .download_manager()
+            .enqueue(format!("{}/busy", server.uri()), busy, None)
+            .await;
+    }
     let output = tmp.path().join("queued_cancel.bin");
+    let id = downloader
+        .download_manager()
+        .enqueue(format!("{}/media/small.bin", server.uri()), &output, None)
+        .await;
 
-    let id = downloader.download_manager().enqueue(&url, &output, None).await;
+    assert!(downloader.cancel_download(id).await);
 
-    // Try to cancel right away — it may have already started if the worker is fast
-    let _canceled = downloader.cancel_download(id).await;
-
-    // Regardless, wait for it and check the final status
     let status = downloader.get_download_status(id).await;
-    assert!(status.is_some(), "Should have a status for download {}", id);
+    assert!(
+        matches!(status, Some(yt_dlp::DownloadStatus::Canceled)),
+        "got {status:?}"
+    );
+    assert!(!output.exists());
 }
 
 /// Cloned Downloader shares the same cancellation token.

@@ -1,6 +1,6 @@
 use yt_dlp::DownloadStatus;
 
-use crate::common::assertions::assert_file_exists;
+use crate::common::assertions::assert_same_as_fixture;
 use crate::common::fixtures;
 use crate::helpers;
 
@@ -78,8 +78,8 @@ async fn download_audio_and_video_separately() {
         aud_status
     );
 
-    assert_file_exists(&video_path);
-    assert_file_exists(&audio_path);
+    assert_same_as_fixture(&video_path, "small.bin");
+    assert_same_as_fixture(&audio_path, "small.bin");
 }
 
 /// DownloadBuilder with codec preferences selects matching formats.
@@ -123,11 +123,16 @@ async fn download_builder_with_priority() {
 }
 
 /// DownloadBuilder in audio-only mode downloads audio directly and tracks progress.
+#[cfg(unix)]
 #[tokio::test]
 async fn download_builder_audio_only_downloads_directly() {
     let server = helpers::setup_e2e_server().await;
     let tmp = fixtures::temp_test_dir();
-    let downloader = helpers::build_e2e_downloader(&server.uri(), tmp.path()).await;
+    let libraries = crate::common::binaries::logging_libraries(tmp.path(), "{}");
+    let downloader = yt_dlp::Downloader::builder(libraries, tmp.path())
+        .build()
+        .await
+        .unwrap();
     let video = helpers::load_e2e_video(&server.uri());
 
     let progress_called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -149,11 +154,16 @@ async fn download_builder_audio_only_downloads_directly() {
 }
 
 /// DownloadBuilder with embed_thumbnail(true) executes and completes download cleanly.
+#[cfg(unix)]
 #[tokio::test]
 async fn download_builder_audio_only_with_embed_thumbnail_succeeds() {
     let server = helpers::setup_e2e_server().await;
     let tmp = fixtures::temp_test_dir();
-    let downloader = helpers::build_e2e_downloader(&server.uri(), tmp.path()).await;
+    let libraries = crate::common::binaries::logging_libraries(tmp.path(), "{}");
+    let downloader = yt_dlp::Downloader::builder(libraries, tmp.path())
+        .build()
+        .await
+        .unwrap();
     let video = helpers::load_e2e_video(&server.uri());
 
     let result = downloader

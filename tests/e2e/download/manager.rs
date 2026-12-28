@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use yt_dlp::DownloadStatus;
 
-use crate::common::assertions::assert_file_exists;
+use crate::common::assertions::assert_same_as_fixture;
 use crate::common::fixtures;
 use crate::helpers;
 
@@ -42,7 +42,7 @@ async fn enqueue_multiple_with_priorities() {
             id,
             status
         );
-        assert_file_exists(output);
+        assert_same_as_fixture(output, "small.bin");
     }
 }
 

@@ -113,6 +113,7 @@ fn hls_segment_display_format() {
         url: "https://example.com/seg0.ts".to_string(),
         duration: 10.0,
         sequence: 5,
+        init_url: None,
     };
     let display = format!("{}", seg);
     assert!(display.contains("seq=5"));
@@ -128,6 +129,7 @@ fn hls_playlist_display_format() {
             url: "https://example.com/seg0.ts".to_string(),
             duration: 10.0,
             sequence: 42,
+            init_url: None,
         }],
         is_endlist: true,
     };
