@@ -659,8 +659,13 @@ async fn cookies_only_reach_the_server_they_are_meant_for() {
     let cookie = |request: &wiremock::Request| request.headers.get("cookie").map(|c| c.to_str().unwrap().to_string());
     let (lists, segments): (Vec<_>, Vec<_>) = requests.iter().partition(|r| r.url.path().ends_with(".m3u8"));
     assert!(lists.len() >= if cfg!(feature = "live-recording") { 3 } else { 2 });
+    // Until 9.0, ffmpeg compares the domain with the port too, so it sends nothing to this server
+    let is_ffmpeg = |r: &wiremock::Request| r.headers["user-agent"].to_str().unwrap().starts_with("Lavf");
     assert!(
-        lists.iter().all(|r| cookie(r).as_deref() == Some("secret=a=b")),
+        lists.iter().all(|r| match cookie(r) {
+            Some(cookie) => cookie == "secret=a=b",
+            None => is_ffmpeg(r),
+        }),
         "{lists:?}"
     );
     assert!(!segments.is_empty() && segments.iter().all(|r| cookie(r).is_none()));
