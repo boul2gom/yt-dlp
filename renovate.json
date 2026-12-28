@@ -15,6 +15,7 @@
   "dependencyDashboard": {
     "title": "📦 Dashboard - Renovate"
   },
+  "platformAutomerge": false,
   "lockFileMaintenance": {
     "enabled": true
   },
@@ -36,9 +37,9 @@
       "commitMessageExtra": "from {{currentVersion}} to {{newVersion}}"
     },
     {
-      "description": "Automerge patch updates (x.y.Z) for stable Rust crates >= 1.0.0 after a 24-hour stability period",
+      "description": "Automerge minor and patch updates for stable Rust crates >= 1.0.0 after a 24-hour stability period",
       "matchManagers": ["cargo"],
-      "matchUpdateTypes": ["patch"],
+      "matchUpdateTypes": ["minor", "patch"],
       "minimumReleaseAge": "1 day",
       "automerge": true
     },
@@ -108,11 +109,12 @@
       ]
     },
     {
-      "description": "Lock file maintenance has no single crate or version to name",
+      "description": "Automerge lock file maintenance, which has no single crate or version to name",
       "matchUpdateTypes": ["lockFileMaintenance"],
       "commitMessageAction": "refresh",
       "commitMessageTopic": "Cargo.lock",
-      "commitMessageExtra": ""
+      "commitMessageExtra": "",
+      "automerge": true
     }
   ]
 }
