@@ -249,3 +249,20 @@ async fn youtube_archive_is_installed_then_replaced() {
         "only yt-dlp and its folder"
     );
 }
+
+#[tokio::test]
+async fn failed_youtube_replacement_keeps_the_installed_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let installer = LibraryInstaller::new(dir.path().to_path_buf());
+    std::fs::create_dir(dir.path().join("_internal")).unwrap();
+    std::fs::write(dir.path().join("_internal/old"), "1").unwrap();
+    // A folder cannot be replaced by the executable, like a running yt-dlp on Windows
+    let path = dir.path().join("yt-dlp");
+    std::fs::create_dir(&path).unwrap();
+
+    let (_server, new) = serve_archive(&["yt-dlp_macos", "_internal/new"], "2").await;
+    assert!(installer.install_youtube_release(&new, &path).await.is_err());
+
+    assert!(dir.path().join("_internal/old").exists());
+    assert!(!dir.path().join("_internal/new").exists());
+}

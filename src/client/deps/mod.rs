@@ -182,15 +182,27 @@ impl LibraryInstaller {
             });
         };
 
-        let destination = self.destination.join(INTERNAL_FOLDER);
-        if destination.exists() {
-            tokio::fs::remove_dir_all(&destination).await?;
-        }
-        tokio::fs::rename(internal, destination).await?;
-        // Last: yt-dlp is considered installed as soon as its executable exists
         fs::set_executable(executable.clone()).await?;
-        tokio::fs::rename(executable, path).await?;
-        Ok(())
+
+        // Only renamed, to be put back if the new one cannot be installed
+        let destination = self.destination.join(INTERNAL_FOLDER);
+        let previous = folder.join("previous");
+        let replaced = destination.exists();
+        if replaced {
+            tokio::fs::rename(&destination, &previous).await?;
+        }
+        let result = async {
+            tokio::fs::rename(&internal, &destination).await?;
+            // Last: yt-dlp is considered installed as soon as its executable exists
+            tokio::fs::rename(executable, path).await
+        }
+        .await;
+        if result.is_err() && replaced {
+            // Fails when the new folder is not there yet
+            let _ = tokio::fs::rename(&destination, &internal).await;
+            tokio::fs::rename(&previous, &destination).await?;
+        }
+        Ok(result?)
     }
 
     /// Install ffmpeg from static builds in the boul2gom/ffmpeg-builds repository.
