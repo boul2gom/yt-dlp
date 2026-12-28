@@ -1,0 +1,56 @@
+name: "🎬 Github CI - Update ffmpeg-builds"
+
+# Scheduled here and not in boul2gom/ffmpeg-builds: GitHub stops the scheduled workflows of a
+# public repository after 60 days without activity, and nobody would see that it stopped
+on:
+  schedule:
+    - cron: '23 3 * * 1,4'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  update:
+    name: 🎬 Build the latest ffmpeg
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 🛡️ Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+
+      - name: 🔐 Generate ephemeral token from GitHub App
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.CI_APP_ID }}
+          private-key: ${{ secrets.CI_APP_KEY }}
+          repositories: ffmpeg-builds
+          permission-contents: write
+
+      - name: 🔍 Compare the latest release with vcpkg
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          BUILDS: ${{ github.repository_owner }}/ffmpeg-builds
+        run: |
+          # The version of ffmpeg that vcpkg had at a date
+          vcpkg_version() {
+            commit=$(gh api --method GET repos/microsoft/vcpkg/commits \
+              -f path=ports/ffmpeg/vcpkg.json -f until="$1" -f per_page=1 --jq '.[0].sha')
+            gh api "repos/microsoft/vcpkg/contents/ports/ffmpeg/vcpkg.json?ref=$commit" \
+              -H 'Accept: application/vnd.github.raw' | jq -er .version
+          }
+
+          released=$(gh release view --repo "$BUILDS" --json tagName --jq .tagName)
+          version=$(vcpkg_version "$(date -u +%FT%TZ)")
+          echo "vcpkg has $version, the latest release is $released"
+          if [ "v$version" = "$released" ]; then
+            exit 0
+          fi
+
+          gh api "repos/$BUILDS/dispatches" -f event_type=build
+          if [ "$(vcpkg_version "$(date -u -d '7 days ago' +%FT%TZ)")" = "$version" ]; then
+            echo "::error::ffmpeg $version is in vcpkg for more than 7 days, but $BUILDS still has $released"
+            exit 1
+          fi
