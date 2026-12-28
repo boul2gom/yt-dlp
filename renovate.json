@@ -37,15 +37,16 @@
       "commitMessageExtra": "from {{currentVersion}} to {{newVersion}}"
     },
     {
-      "description": "Automerge minor and patch updates for stable Rust crates >= 1.0.0 after a 24-hour stability period",
+      "description": "Automerge minor and patch updates of Rust crates after a 24-hour stability period",
       "matchManagers": ["cargo"],
       "matchUpdateTypes": ["minor", "patch"],
       "minimumReleaseAge": "1 day",
       "automerge": true
     },
     {
-      "description": "Disable automerge on all 0.x.y Rust crates as patch and minor releases may include breaking changes or new features",
+      "description": "Disable automerge on the minor updates of 0.x.y Rust crates, which may include breaking changes",
       "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["minor"],
       "matchCurrentVersion": "/^v?0\\./",
       "automerge": false
     },
