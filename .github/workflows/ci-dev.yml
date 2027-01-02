@@ -52,7 +52,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: 📝 Check spelling
-        uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
+        uses: crate-ci/typos@83ad6785b516791a8063232fa0d4d45a9a58dabb # v1.54.0
 
       # On develop, ci-fmt.yml formats the code itself.
       - name: 🛠️ Install nightly rustfmt
